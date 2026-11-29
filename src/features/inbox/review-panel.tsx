@@ -2,6 +2,7 @@ import { CircleAlert, Loader2 } from "lucide-react"
 import { type FormEvent, useState } from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { useConfirm } from "@/components/ui/confirm-dialog"
 import { Field } from "@/components/ui/field"
 import {
 	Checkbox,
@@ -19,7 +20,10 @@ import {
 	useInvalidateDeposits,
 	useOpenTargets,
 } from "@/features/deposits/deposits-api"
-import { useRecordsTax } from "@/features/journal/journal-api"
+import {
+	useDeleteTransaction,
+	useRecordsTax,
+} from "@/features/journal/journal-api"
 import { MasterCombobox } from "@/features/journal/master-combobox"
 import { useJournalMasters } from "@/features/journal/use-master-items"
 import { type BookColumn, BookTable } from "@/features/ledger/book-table"
@@ -67,7 +71,7 @@ export function ReviewPanel({ receiptId }: { receiptId?: number }) {
 	const [status, setStatus] = useState<InboxStatus>("pending")
 	const items = useInbox(status)
 	const [selectedId, setSelectedId] = useState<number | null>(null)
-	const [checked, setChecked] = useState<number[]>([])
+	const [checked, setChecked] = useState<Set<number>>(() => new Set())
 	const bulk = useConfirmInboxItems()
 	const ignore = useSetInboxIgnored()
 	const list = items.data ?? []
@@ -81,11 +85,17 @@ export function ReviewPanel({ receiptId }: { receiptId?: number }) {
 		(a) => a.statementLine === "bs.owner_drawings"
 	)
 
+	const selectedRows = list.filter((item) => checked.has(item.id))
+	const selectedIds = selectedRows.map((item) => item.id)
+	const changing = bulk.isPending || ignore.isPending
+	const allSelected = list.length > 0 && selectedIds.length === list.length
 	const toggle = (id: number) =>
-		setChecked((prev) =>
-			prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-		)
-	const done = () => setChecked([])
+		setChecked((previous) => {
+			const next = new Set(previous)
+			if (!next.delete(id)) next.add(id)
+			return next
+		})
+	const done = () => setChecked(new Set())
 
 	const columns: BookColumn<InboxItem>[] = [
 		{
@@ -96,7 +106,7 @@ export function ReviewPanel({ receiptId }: { receiptId?: number }) {
 				item.status === "posted" ? null : (
 					<Checkbox
 						aria-label={t("select", { name: item.merchant || item.date })}
-						checked={checked.includes(item.id)}
+						checked={checked.has(item.id)}
 						onClick={(e) => e.stopPropagation()}
 						onChange={() => toggle(item.id)}
 					/>
@@ -178,15 +188,28 @@ export function ReviewPanel({ receiptId }: { receiptId?: number }) {
 							<Button
 								size="sm"
 								variant="outline"
+								disabled={list.length === 0 || changing}
+								onClick={() =>
+									setChecked(
+										new Set(allSelected ? [] : list.map((item) => item.id))
+									)
+								}
+							>
+								{t(allSelected ? "clearSelection" : "selectAll")}
+							</Button>
+						)}
+						{status === "pending" && (
+							<Button
+								size="sm"
+								variant="outline"
 								// 選んだ中に候補のあるものがなければ、確定するものがない
 								disabled={
-									!list.some(
-										(i) => checked.includes(i.id) && i.suggestion !== null
-									) || bulk.isPending
+									!selectedRows.some((item) => item.suggestion !== null) ||
+									changing
 								}
 								onClick={() =>
 									bulk.mutate(
-										{ ids: checked, input: null },
+										{ ids: selectedIds, input: null },
 										{ onSuccess: done }
 									)
 								}
@@ -198,11 +221,11 @@ export function ReviewPanel({ receiptId }: { receiptId?: number }) {
 							<Button
 								size="sm"
 								variant="outline"
-								disabled={checked.length === 0 || bulk.isPending}
+								disabled={selectedIds.length === 0 || changing}
 								onClick={() =>
 									bulk.mutate(
 										{
-											ids: checked,
+											ids: selectedIds,
 											input: {
 												accountId: drawings.id,
 												subAccountId: null,
@@ -224,10 +247,10 @@ export function ReviewPanel({ receiptId }: { receiptId?: number }) {
 						<Button
 							size="sm"
 							variant="outline"
-							disabled={checked.length === 0 || ignore.isPending}
+							disabled={selectedIds.length === 0 || changing}
 							onClick={() =>
 								ignore.mutate(
-									{ ids: checked, ignored: status === "pending" },
+									{ ids: selectedIds, ignored: status === "pending" },
 									{ onSuccess: done }
 								)
 							}
@@ -267,7 +290,15 @@ export function ReviewPanel({ receiptId }: { receiptId?: number }) {
 						onRowClick={(item) => setSelectedId(item.id)}
 					/>
 					{selected && selected.status === "posted" && (
-						<PostedDetail key={selected.id} item={selected} />
+						<PostedDetail
+							key={selected.id}
+							item={selected}
+							onDelete={() => {
+								setStatus("pending")
+								setSelectedId(selected.id)
+								done()
+							}}
+						/>
 					)}
 					{selected && selected.status === "pending" && (
 						<ConfirmForm
@@ -696,11 +727,21 @@ function ConfirmForm({
 	)
 }
 
-/** 確定済みの候補。紐付けたものは外せる。レシートなら画像を出す。 */
-function PostedDetail({ item }: { item: InboxItem }) {
+/** 確定済みの候補。元の候補から記帳した取引は削除でき、紐付けは外せる。 */
+function PostedDetail({
+	item,
+	onDelete,
+}: {
+	item: InboxItem
+	onDelete: () => void
+}) {
 	const t = useTranslations("inbox")
+	const tApp = useTranslations("app")
 	const errorMessage = useErrorMessage()
+	const confirm = useConfirm()
+	const remove = useDeleteTransaction()
 	const unlink = useUnlinkInboxItem()
+	const transactionId = item.transactionId
 	const receipt = useReceipts().data?.find((r) => r.id === item.receiptId)
 	return (
 		<div className="flex flex-col gap-3 rounded-lg border p-4 text-sm">
@@ -728,9 +769,32 @@ function PostedDetail({ item }: { item: InboxItem }) {
 					{t("unlink")}
 				</Button>
 			)}
-			{unlink.error && (
+			{!item.linked && transactionId !== null && (
+				<Button
+					size="sm"
+					variant="outline"
+					className="w-fit text-destructive"
+					disabled={remove.isPending}
+					onClick={async () => {
+						if (
+							await confirm({
+								message: t("deleteTransactionConfirm"),
+								confirmLabel: tApp("delete"),
+								destructive: true,
+							})
+						) {
+							await remove
+								.mutateAsync(transactionId)
+								.then(onDelete, () => undefined)
+						}
+					}}
+				>
+					{t("deleteTransaction")}
+				</Button>
+			)}
+			{(unlink.error || remove.error) && (
 				<p role="alert" className="text-destructive text-sm">
-					{errorMessage(unlink.error)}
+					{errorMessage(unlink.error ?? remove.error)}
 				</p>
 			)}
 		</div>

@@ -111,6 +111,11 @@ export function ReceiptsPanel() {
 			<p aria-live="polite" className="text-sm">
 				{manualAdded && t("manualAdded")}
 				{add.data && t("added", add.data)}
+				{add.data && add.data.restored > 0 && (
+					<span className="block">
+						{inbox("restoredOnImport", { count: add.data.restored })}
+					</span>
+				)}
 				{progress.kind === "reading" && t("reading", progress)}
 				{progress.kind === "waiting" &&
 					t(progress.busy ? "busyWait" : "rateLimitWait", {
@@ -119,7 +124,9 @@ export function ReceiptsPanel() {
 					})}
 				{progress.kind === "finished" && t("readFinished", progress)}
 			</p>
-			{(manualAdded || progress.kind === "finished") && (
+			{(manualAdded ||
+				progress.kind === "finished" ||
+				(add.data?.restored ?? 0) > 0) && (
 				<Button asChild size="sm" variant="outline" className="w-fit">
 					<Link
 						to="/inbox"

@@ -235,6 +235,7 @@ pub async fn preview_statement(
 pub enum StatementImport {
     Imported {
         added: usize,
+        restored: usize,
         duplicates: usize,
         ignored_count: usize,
         ignored: Vec<RowNote>,
@@ -272,10 +273,14 @@ pub async fn import_statement(
             errors: statement.errors.into_iter().take(NOTES_MAX).collect(),
         });
     }
-    let AddResult { added, duplicates } =
-        db.transaction(|tx| inbox::add_statement(tx, &format, &file_name, &statement.rows))?;
+    let AddResult {
+        added,
+        restored,
+        duplicates,
+    } = db.transaction(|tx| inbox::add_statement(tx, &format, &file_name, &statement.rows))?;
     Ok(StatementImport::Imported {
         added,
+        restored,
         duplicates,
         ignored_count: statement.ignored.len(),
         ignored: statement.ignored.into_iter().take(NOTES_MAX).collect(),
@@ -320,7 +325,7 @@ pub async fn set_inbox_ignored(
     ids: Vec<i64>,
     ignored: bool,
 ) -> AppResult<usize> {
-    inbox::set_ignored(&db.conn(), &ids, ignored)
+    db.transaction(|tx| inbox::set_ignored(tx, &ids, ignored))
 }
 
 #[tauri::command]

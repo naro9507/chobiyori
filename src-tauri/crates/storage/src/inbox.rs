@@ -96,12 +96,14 @@ pub struct InboxItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddResult {
+    /// 対象外から確認待ちに戻した数
+    pub restored: usize,
     pub added: usize,
     /// 前に取り込んだ行と同じなので飛ばした数
     pub duplicates: usize,
 }
 
-/// 明細を受信箱に入れる。同じ行（鍵が同じ）は入れない。
+/// 明細を受信箱に入れる。対象外の同じ行は確認待ちに戻す。
 pub fn add_statement(
     conn: &Connection,
     format: &ImportFormat,
@@ -118,9 +120,14 @@ pub fn add_statement(
              (source, format_id, file_name, file_row, row_key, payment_account_id, payment_sub_account_id, date, spend, merchant, memo)
          VALUES ('statement', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
+    let mut restore = conn.prepare(
+        "UPDATE inbox_items SET ignored = 0
+         WHERE row_key = ?1 AND ignored = 1 AND transaction_id IS NULL",
+    )?;
     let mut added = 0;
+    let mut restored = 0;
     for (row, key) in rows.iter().zip(&keys) {
-        added += insert.execute(params![
+        let inserted = insert.execute(params![
             format_id,
             file_name,
             row.row as i64,
@@ -132,10 +139,15 @@ pub fn add_statement(
             row.merchant,
             row.memo
         ])?;
+        if inserted == 0 {
+            restored += restore.execute([key])?;
+        }
+        added += inserted;
     }
     Ok(AddResult {
         added,
-        duplicates: rows.len() - added,
+        restored,
+        duplicates: rows.len() - added - restored,
     })
 }
 
@@ -231,7 +243,7 @@ fn read_items(
             id: r.get(0)?,
             source: r.get(13)?,
             receipt_id: r.get(14)?,
-            linked: r.get(15)?,
+            linked: transaction_id.is_some() && r.get(15)?,
             paired: r.get(16)?,
             format_id: r.get(1)?,
             file_name: r.get(2)?,
@@ -846,6 +858,7 @@ pub(crate) mod tests {
         assert_eq!(
             add_statement(&conn, &format, "10月.csv", &first).unwrap(),
             AddResult {
+                restored: 0,
                 added: 3,
                 duplicates: 0
             }
@@ -859,6 +872,7 @@ pub(crate) mod tests {
         assert_eq!(
             add_statement(&conn, &format, "10-11月.csv", &second).unwrap(),
             AddResult {
+                restored: 0,
                 added: 1,
                 duplicates: 3
             }
@@ -873,6 +887,43 @@ pub(crate) mod tests {
             .iter()
             .all(|item| item.similar_statement == (item.merchant == "カフェ")));
         assert_eq!(pending_count(&conn).unwrap(), 4);
+    }
+
+    #[test]
+    fn reimport_restores_only_ignored_rows() {
+        let db = set_up_db();
+        let rows = [
+            row("2026-10-01", 500, "カフェ"),
+            row("2026-10-02", 800, "書店"),
+            row("2026-10-03", 100, "店"),
+        ];
+        let (format, ids, supplies) = {
+            let conn = db.conn();
+            let format = card_format(&conn);
+            add_statement(&conn, &format, "first.csv", &rows).unwrap();
+            let ids: Vec<_> = list(&conn, None)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.id)
+                .collect();
+            set_ignored(&conn, &[ids[0]], true).unwrap();
+            (format, ids, account(&conn, "610"))
+        };
+        let posted = confirm(&db, ids[1], &input(supplies)).unwrap();
+        let conn = db.conn();
+        let result = add_statement(&conn, &format, "second.csv", &rows).unwrap();
+        assert_eq!(
+            result,
+            AddResult {
+                added: 0,
+                restored: 1,
+                duplicates: 2
+            }
+        );
+        assert_eq!(list(&conn, None).unwrap().len(), 3);
+        assert_eq!(get(&conn, ids[0]).unwrap().status, InboxStatus::Pending);
+        assert_eq!(get(&conn, ids[1]).unwrap().transaction_id, Some(posted.id));
+        assert_eq!(get(&conn, ids[2]).unwrap().status, InboxStatus::Pending);
     }
 
     #[test]
@@ -1307,5 +1358,30 @@ pub(crate) mod tests {
             link(&db, statement_id, other.id).unwrap_err(),
             AppError::field(ErrorCode::OutOfRange, "transactionId")
         );
+        link(&db, statement_id, saved.id).unwrap();
+        crate::locks::set_month(&db, 2026, 3, true).unwrap();
+        assert_eq!(
+            transactions::delete(&db, saved.id).unwrap_err().code,
+            ErrorCode::MonthLocked
+        );
+        assert_eq!(
+            get(&db.conn(), item_id).unwrap().status,
+            InboxStatus::Posted
+        );
+        crate::locks::set_month(&db, 2026, 3, false).unwrap();
+
+        // 取引を削除すると両方が確認待ちに戻り、レシート画像は残る。
+        transactions::delete(&db, saved.id).unwrap();
+        let conn = db.conn();
+        assert!(transactions::get(&conn, saved.id).is_err());
+        for id in [item_id, statement_id] {
+            let back = get(&conn, id).unwrap();
+            assert_eq!(back.status, InboxStatus::Pending);
+            assert_eq!(back.transaction_id, None);
+            assert!(!back.linked && !back.paired);
+        }
+        let receipt = receipts::get(&conn, receipt_id).unwrap();
+        assert_eq!(receipt.inbox_status, Some(InboxStatus::Pending));
+        assert!(crate::attachments::content(&conn, receipt.attachment.id).is_ok());
     }
 }

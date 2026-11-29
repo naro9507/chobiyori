@@ -142,6 +142,7 @@ const preview: StatementPreview = {
 
 let importResult: StatementImport = {
 	kind: "imported",
+	restored: 0,
 	added: 1,
 	duplicates: 0,
 	ignoredCount: 0,
@@ -177,6 +178,7 @@ afterAll(() => {
 beforeEach(() => {
 	importResult = {
 		kind: "imported",
+		restored: 0,
 		added: 1,
 		duplicates: 0,
 		ignoredCount: 0,
@@ -300,6 +302,27 @@ describe("取込受信箱", () => {
 		expect(await screen.findByText("同じ取引があるかも")).toBeInTheDocument()
 	})
 
+	it("確認待ちの候補を一括で選択し、解除できる", async () => {
+		const user = userEvent.setup()
+		renderPage()
+		const first = await screen.findByLabelText("「文具店」を選ぶ")
+		const second = screen.getByLabelText("「カフェ」を選ぶ")
+		await user.click(screen.getByRole("button", { name: "すべて選択" }))
+		expect(first).toBeChecked()
+		expect(second).toBeChecked()
+		await user.click(screen.getByRole("button", { name: "選択をすべて解除" }))
+		expect(first).not.toBeChecked()
+		expect(second).not.toBeChecked()
+		await user.click(screen.getByRole("button", { name: "すべて選択" }))
+		await user.click(
+			screen.getByRole("button", { name: "選んだ候補を候補どおりに確定" })
+		)
+		expect(ipc).toHaveBeenCalledWith("confirm_inbox_items", {
+			ids: [1, 2],
+			input: null,
+		})
+	})
+
 	it("選んだ候補をまとめて候補どおりに確定する", async () => {
 		const user = userEvent.setup()
 		renderPage()
@@ -318,6 +341,7 @@ describe("取込受信箱", () => {
 		const user = userEvent.setup()
 		importResult = {
 			kind: "imported",
+			restored: 0,
 			added: 1,
 			duplicates: 0,
 			ignoredCount: 1,
