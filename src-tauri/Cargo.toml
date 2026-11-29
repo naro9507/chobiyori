@@ -104,4 +104,4 @@ strip = true
 # export・import のテストで、初期設定済みの DB を使う
 chobiyori-storage = { path = "crates/storage", features = ["test-support"] }
 # 取込のテストで、Excel 帳簿のフィクスチャを作る
-rust_xlsxwriter = { version = "0.103.0", default-features = false }
+rust_xlsxwriter = { version = "0.104.0", default-features = false }
