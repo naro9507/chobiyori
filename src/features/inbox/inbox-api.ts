@@ -60,6 +60,7 @@ export type FormatFile = {
 }
 
 export type OpenedStatement = {
+	hasMore?: boolean
 	fileName: string
 	matched: ImportFormat | null
 	guess: FormatDefinition

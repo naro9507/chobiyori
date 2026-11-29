@@ -111,6 +111,7 @@ pub async fn open_import_format_file(app: AppHandle) -> AppResult<Option<FormatF
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenedStatement {
+    pub has_more: bool,
     pub file_name: String,
     /// 見出しが合った形式（利用者の形式かプリセット）
     pub matched: Option<ImportFormat>,
@@ -143,12 +144,17 @@ pub async fn open_statement(
         return Err(AppError::new(ErrorCode::FileRead));
     }
     let file_name = files::file_name(&path);
-    let bytes = if statement_file::is_pdf(&file_name) {
-        tauri::async_runtime::spawn_blocking(move || crate::import::statement_pdf::read(&path))
-            .await
-            .map_err(|_| AppError::new(ErrorCode::StatementPdfUnreadable))??
+    let (bytes, has_more) = if statement_file::is_pdf(&file_name) {
+        let pdf =
+            tauri::async_runtime::spawn_blocking(move || crate::import::statement_pdf::read(&path))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::StatementPdfUnreadable))??;
+        (pdf.bytes, pdf.has_more)
     } else {
-        std::fs::read(&path).map_err(|_| AppError::new(ErrorCode::FileRead))?
+        (
+            std::fs::read(&path).map_err(|_| AppError::new(ErrorCode::FileRead))?,
+            false,
+        )
     };
     let guess = statement_file::guess(&bytes, &file_name)?;
     let matched = statement_file::matching_format(&bytes, &file_name, &all_formats(&db)?);
@@ -157,6 +163,7 @@ pub async fn open_statement(
         bytes,
     });
     Ok(Some(OpenedStatement {
+        has_more,
         file_name,
         matched,
         guess,

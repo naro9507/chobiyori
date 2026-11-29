@@ -751,6 +751,7 @@
 		"noYearReceiptHint": "If the date was misread, fix it with \"Fix read values\". If you do not need to record it, choose \"Don't record\".",
 		"noYearStatementHint": "If you do not need to record this line, choose \"Don't record\".",
 		"accountRequiredHint": "Choose an account to confirm.",
+		"statementHasMore": "More transactions are available. Save the next page of the bank inquiry as a PDF and import it too.",
 		"statementHint": "Choose a CSV or Excel statement, or a PDF from a Yamaguchi Bank personal account. Review and confirm the transactions to record them in your books.",
 		"chooseStatement": "Choose a statement file",
 		"openedLabel": "Opened statement",
