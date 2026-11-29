@@ -1,7 +1,7 @@
 //! 山口銀行のテキスト PDF を、既存のプリセットで読める UTF-8 の CSV に変換する。
 use chobiyori_core::error::{AppError, AppResult, ErrorCode};
 use chobiyori_core::statement::{parse_amount, parse_date};
-use pdf_oxide::PdfDocument;
+use pdf_oxide::{extractors::SpanMergingConfig, PdfDocument};
 use std::path::Path;
 
 const HEADER: [&str; 6] = ["取引日", "摘要", "出金額", "入金額", "残高", "備考"];
@@ -38,6 +38,48 @@ fn role(label: &str) -> Option<usize> {
     }
 }
 
+type Column = (f32, f32, usize);
+
+fn header_columns(cells: &[(f32, f32, &str)], height: f32) -> AppResult<Option<Vec<Column>>> {
+    let mut labels: Vec<(f32, f32, String)> = Vec::new();
+    // 一文字ずつ描く見出しだけを連結する。既に読める見出しは独立した列に保つ。
+    for &(left, right, text) in cells {
+        if let Some(last) = labels
+            .last_mut()
+            .filter(|c| role(&c.2).is_none() && left - c.1 < height * 0.45)
+        {
+            last.1 = last.1.max(right);
+            last.2.push_str(text);
+        } else {
+            labels.push((left, right, text.to_owned()));
+        }
+    }
+    let Some(roles) = labels
+        .iter()
+        .map(|c| role(&c.2))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    if !(0..5).all(|r| roles.contains(&r)) {
+        return Ok(None);
+    }
+    if roles
+        .iter()
+        .enumerate()
+        .any(|(i, r)| roles[..i].contains(r))
+    {
+        return Err(unreadable());
+    }
+    Ok(Some(
+        labels
+            .into_iter()
+            .zip(roles)
+            .map(|(c, r)| (c.0, c.1, r))
+            .collect(),
+    ))
+}
+
 // PDF の座標で行を組み立てる。テキストの格納順は画面の読み順と一致しない。
 fn parse(document: &PdfDocument) -> AppResult<Vec<u8>> {
     let page_count = document.page_count().map_err(|_| unreadable())?;
@@ -49,9 +91,16 @@ fn parse(document: &PdfDocument) -> AppResult<Vec<u8>> {
     let mut csv = csv::Writer::from_writer(Vec::new());
     csv.write_record(HEADER).map_err(|_| unreadable())?;
     let mut count = 0usize;
+    // 表の隣り合うセルは別々の位置指定で描かれる。本文向けの単語結合で列をまたがないようにする。
+    let layout = SpanMergingConfig {
+        merge_tm_tj_runs: false,
+        // セル境界での重なりを字詰めとして結合しない。
+        severe_overlap_threshold_pt: f32::MAX,
+        ..Default::default()
+    };
     for page_number in 0..page_count {
         let mut page = document
-            .extract_spans(page_number)
+            .extract_spans_with_config(page_number, layout.clone())
             .map_err(|_| unreadable())?;
         for span in &page {
             remaining = remaining
@@ -71,45 +120,24 @@ fn parse(document: &PdfDocument) -> AppResult<Vec<u8>> {
         let mut page_rows = 0;
         let mut rest = page.as_mut_slice();
         while let Some(first) = rest.first() {
-            let len = rest.partition_point(|w| w.bbox.y >= first.bbox.y - first.bbox.height * 0.4);
+            let height = first.bbox.height;
+            let len = rest.partition_point(|w| w.bbox.y >= first.bbox.y - height * 0.4);
             let (line, following) = rest.split_at_mut(len.max(1));
             rest = following;
             line.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
-            let mut cells: Vec<(f32, f32, String)> = Vec::new();
-            for w in line.iter() {
-                if let Some(cell) = cells
-                    .last_mut()
-                    .filter(|c| w.bbox.x - c.1 < w.bbox.height * 0.45)
-                {
-                    if w.bbox.x - cell.1 > w.bbox.height * 0.12 {
-                        cell.2.push(' ');
-                    }
-                    cell.1 = cell.1.max(w.bbox.right());
-                    cell.2.push_str(&w.text);
-                } else {
-                    cells.push((w.bbox.x, w.bbox.right(), w.text.clone()));
-                }
-            }
-            let roles: Option<Vec<_>> = cells.iter().map(|c| role(&c.2)).collect();
-            if let Some(roles) = roles {
-                if (0..5).all(|r| roles.contains(&r)) {
-                    if roles
-                        .iter()
-                        .enumerate()
-                        .any(|(i, r)| roles[..i].contains(r))
-                    {
-                        return Err(unreadable());
-                    }
-                    columns = cells
-                        .iter()
-                        .zip(roles)
-                        .map(|(cell, r)| (cell.0, cell.1, r))
-                        .collect();
+            let cells: Vec<_> = line
+                .iter()
+                .filter(|w| !w.text.trim().is_empty())
+                .map(|w| (w.bbox.x, w.bbox.right(), w.text.as_str()))
+                .collect();
+            if columns.is_empty() || cells.iter().any(|c| role(c.2) == Some(0)) {
+                if let Some(header) = header_columns(&cells, height)? {
+                    columns = header;
                     continue;
                 }
-            }
-            if columns.is_empty() {
-                continue;
+                if columns.is_empty() {
+                    continue;
+                }
             }
             let compact: String = cells.iter().flat_map(|c| c.2.split_whitespace()).collect();
             if compact
@@ -119,6 +147,7 @@ fn parse(document: &PdfDocument) -> AppResult<Vec<u8>> {
                 continue;
             }
             let mut row: [String; 6] = Default::default();
+            let mut ends = [0.0; 6];
             for (left, right, value) in cells {
                 let middle = (left + right) / 2.0;
                 let index = columns
@@ -140,12 +169,14 @@ fn parse(document: &PdfDocument) -> AppResult<Vec<u8>> {
                     }
                 }
                 if !row[r].is_empty() {
-                    if r != 1 && r != 5 {
+                    if r == 1 || r == 5 {
+                        row[r].push(' ');
+                    } else if (left - ends[r]).abs() > height * 0.45 {
                         return Err(unreadable());
                     }
-                    row[r].push(' ');
                 }
-                row[r].push_str(&value);
+                row[r].push_str(value);
+                ends[r] = right;
             }
             if parse_date(&row[0]).is_none()
                 || parse_amount(&row[4]).is_none()
@@ -194,6 +225,20 @@ mod tests {
             (&rows[1][2], &rows[1][3], &rows[1][5]),
             ("", "2,000", "入金")
         );
+    }
+
+    #[test]
+    fn rejects_a_statement_with_an_unreadable_amount_on_the_last_page() {
+        // テストPDF内の最終入金額の先頭を同じバイト数の文字に変え、PDFの位置情報を保つ。
+        let mut data = FIXTURE.to_vec();
+        let amount = br"\0002\000,\0000\0000\0000";
+        let offset = data
+            .windows(amount.len())
+            .rposition(|w| w == amount)
+            .unwrap();
+        data[offset + 4] = b'X';
+        let doc = PdfDocument::from_bytes(data).unwrap();
+        assert!(parse(&doc).is_err());
     }
 
     #[test]
