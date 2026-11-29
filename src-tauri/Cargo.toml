@@ -93,9 +93,9 @@ objc2-user-notifications = { version = "=0.3.2", default-features = false, featu
 linux-keyutils-keyring-store = "1.0.0"
 
 [profile.release]
-# 配布サイズとメモリ使用量を抑える
-codegen-units = 1
-lto = true
+# サイズ最適化を維持しながら、配布ビルドのコンパイルとリンクを並列化する
+codegen-units = 16
+lto = "thin"
 opt-level = "s"
 panic = "abort"
 strip = true
