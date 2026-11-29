@@ -11,6 +11,10 @@ use std::io::Cursor;
 /// 表に読む行の上限。カードの明細なら 1 年分でも数千行
 const ROWS_MAX: usize = 100_000;
 
+pub fn is_pdf(file_name: &str) -> bool {
+    file_name.to_ascii_lowercase().ends_with(".pdf")
+}
+
 /// Excel のファイルか（拡張子で決める）。
 pub fn is_excel(file_name: &str) -> bool {
     let lower = file_name.to_lowercase();
@@ -128,7 +132,10 @@ pub fn table(
     encoding: TextEncoding,
     delimiter: Delimiter,
 ) -> AppResult<Vec<Vec<String>>> {
-    if is_excel(file_name) {
+    if is_pdf(file_name) {
+        // PDF はファイルを開くときに一度だけ UTF-8 の表に変換する。
+        csv_table(&decode(bytes, TextEncoding::Utf8)?, Delimiter::Comma)
+    } else if is_excel(file_name) {
         excel_table(bytes)
     } else {
         csv_table(&decode(bytes, encoding)?, delimiter)
@@ -138,7 +145,7 @@ pub fn table(
 /// 初めて開くファイルの、形式の見当（文字コード・区切り文字・見出し・列の役割）。
 pub fn guess(bytes: &[u8], file_name: &str) -> AppResult<FormatDefinition> {
     let encoding = guess_encoding(bytes);
-    let delimiter = if is_excel(file_name) {
+    let delimiter = if is_pdf(file_name) || is_excel(file_name) {
         Delimiter::Comma
     } else {
         statement::guess_delimiter(&decode(bytes, encoding)?)

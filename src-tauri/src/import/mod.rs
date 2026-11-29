@@ -13,6 +13,7 @@
 pub mod excel_book;
 pub mod journal_csv;
 pub mod statement_file;
+pub mod statement_pdf;
 
 use chobiyori_core::error::{AppError, AppResult, ErrorCode};
 use chobiyori_core::journal::{
