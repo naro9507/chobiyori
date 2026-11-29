@@ -239,8 +239,11 @@ function ImportResultView({
 						duplicates: result.duplicates,
 					})}
 				</p>
+				{result.restored > 0 && (
+					<p>{t("restoredOnImport", { count: result.restored })}</p>
+				)}
 				<IgnoredRows count={result.ignoredCount} notes={result.ignored} />
-				{result.added > 0 && (
+				{(result.added > 0 || result.restored > 0) && (
 					<Button asChild size="sm" variant="outline">
 						<Link to="/inbox">{t("reviewImported")}</Link>
 					</Button>

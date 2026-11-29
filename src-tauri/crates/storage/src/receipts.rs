@@ -296,6 +296,8 @@ pub fn waiting_count(conn: &Connection) -> AppResult<i64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddReceiptsResult {
+    /// 対象外から確認待ちに戻した数
+    pub restored: usize,
     pub added: usize,
     /// 前に取り込んだ画像と同じなので飛ばした数
     pub duplicates: usize,
@@ -303,28 +305,33 @@ pub struct AddReceiptsResult {
     pub rejected: usize,
 }
 
-/// レシートの画像を取り込む（読み取り待ちにする）。
+/// レシートの画像を取り込む。対象外の同じ画像は、読み取った内容ごと確認待ちに戻す。
 pub fn add_files(conn: &Connection, files: &[(String, Vec<u8>)]) -> AppResult<AddReceiptsResult> {
     let mut result = AddReceiptsResult::default();
     for (name, bytes) in files {
         conn.execute_batch("SAVEPOINT receipt_file")?;
-        let outcome = (|| -> AppResult<bool> {
+        let outcome = (|| -> AppResult<()> {
             let (attachment, _) = attachments::add(conn, name, bytes)?;
             let inserted = conn.execute(
                 "INSERT INTO receipts (attachment_id) VALUES (?1) ON CONFLICT DO NOTHING",
                 [attachment.id],
             )?;
-            Ok(inserted == 1)
+            if inserted == 1 {
+                result.added += 1;
+            } else {
+                let restored = conn.execute(
+                    "UPDATE inbox_items SET ignored = 0
+                     WHERE id = (SELECT inbox_item_id FROM receipts WHERE attachment_id = ?1)
+                       AND ignored = 1 AND transaction_id IS NULL",
+                    [attachment.id],
+                )?;
+                result.restored += restored;
+                result.duplicates += 1 - restored;
+            }
+            Ok(())
         })();
         match outcome {
-            Ok(true) => {
-                conn.execute_batch("RELEASE receipt_file")?;
-                result.added += 1;
-            }
-            Ok(false) => {
-                conn.execute_batch("RELEASE receipt_file")?;
-                result.duplicates += 1;
-            }
+            Ok(()) => conn.execute_batch("RELEASE receipt_file")?,
             Err(e) if e.code == ErrorCode::Database => {
                 conn.execute_batch("ROLLBACK TO receipt_file; RELEASE receipt_file")?;
                 return Err(e);
@@ -603,6 +610,7 @@ pub(crate) mod tests {
         assert_eq!(
             result,
             AddReceiptsResult {
+                restored: 0,
                 added: 2,
                 duplicates: 1,
                 rejected: 1
@@ -629,6 +637,32 @@ pub(crate) mod tests {
         let item = crate::inbox::get(&conn, r.inbox_item_id.unwrap()).unwrap();
         assert_eq!(item.payment_account_id, account(&conn, "204"));
         assert_eq!((item.date.as_str(), item.spend), ("2026-03-05", 3240));
+    }
+
+    #[test]
+    fn reimport_restores_an_ignored_receipt_with_its_reading() {
+        let db = set_up_db();
+        let conn = db.conn();
+        let id = add_one(&conn, 1);
+        let original = record_reading(&conn, id, READING, "2026-11-16").unwrap();
+        let item = original.inbox_item_id.unwrap();
+        crate::inbox::set_ignored(&conn, &[item], true).unwrap();
+        let file = ("renamed.jpg".to_string(), jpeg(1));
+        let result = add_files(&conn, std::slice::from_ref(&file)).unwrap();
+        assert_eq!(
+            result,
+            AddReceiptsResult {
+                restored: 1,
+                ..AddReceiptsResult::default()
+            }
+        );
+        let restored = get(&conn, id).unwrap();
+        assert_eq!(restored.inbox_item_id, Some(item));
+        assert_eq!(restored.inbox_status, Some(InboxStatus::Pending));
+        assert_eq!(restored.reading, original.reading);
+        assert_eq!(restored.attachment.id, original.attachment.id);
+        assert_eq!(waiting_count(&conn).unwrap(), 0);
+        assert_eq!(add_files(&conn, &[file]).unwrap().duplicates, 1);
     }
 
     #[test]

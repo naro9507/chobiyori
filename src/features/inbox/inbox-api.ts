@@ -108,6 +108,7 @@ export type HeaderDiff = {
 export type StatementImport =
 	| {
 			kind: "imported"
+			restored: number
 			added: number
 			duplicates: number
 			ignoredCount: number
@@ -458,6 +459,7 @@ export type ReceiptSettingsInput = {
 }
 
 export type AddReceiptsResult = {
+	restored: number
 	added: number
 	duplicates: number
 	rejected: number

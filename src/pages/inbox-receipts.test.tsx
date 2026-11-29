@@ -406,6 +406,98 @@ describe("レシート", () => {
 		).not.toBeInTheDocument()
 	})
 
+	it("対象外のレシートを取り込み直した結果から確認待ちに移れる", async () => {
+		const user = userEvent.setup()
+		const fallback = ipc.getMockImplementation()
+		ipc.mockImplementation(async (command, args) => {
+			if (command === "choose_receipt_files") {
+				return { added: 0, restored: 1, duplicates: 0, rejected: 0 }
+			}
+			return fallback?.(command, args)
+		})
+		renderPage("/inbox?view=receipts")
+		await user.click(await screen.findByRole("button", { name: "画像を選ぶ" }))
+		expect(
+			await screen.findByText("対象外だった 1 件を確認待ちに戻しました。")
+		).toBeInTheDocument()
+		await user.click(
+			screen.getByRole("link", { name: "取り込んだ候補を確認する" })
+		)
+		expect(
+			await screen.findByRole("form", { name: "候補を確定する" })
+		).toBeInTheDocument()
+	})
+
+	it.each([false, true])(
+		"確定したレシートから作った取引だけを削除できる（紐付け済み: %s）",
+		async (linked) => {
+			const user = userEvent.setup()
+			const fallback = ipc.getMockImplementation()
+			let posted = true
+			receipts = [
+				receipt({
+					id: 2,
+					status: "read",
+					inboxItemId: receiptItem.id,
+					inboxStatus: "posted",
+					transactionId: 77,
+				}),
+			]
+			ipc.mockImplementation(async (command, args) => {
+				if (command === "list_inbox") {
+					if (posted && args?.status === "posted") {
+						return [
+							{ ...receiptItem, status: "posted", linked, transactionId: 77 },
+						]
+					}
+					return !posted && args?.status === "pending" ? [receiptItem] : []
+				}
+				if (command === "delete_transaction") {
+					posted = false
+					receipts = [
+						{ ...receipts[0], inboxStatus: "pending", transactionId: null },
+					]
+					return null
+				}
+				return fallback?.(command, args)
+			})
+
+			renderPage()
+			await user.selectOptions(
+				await screen.findByLabelText("表示する候補"),
+				"posted"
+			)
+			await user.click(await screen.findByText("テスト商店"))
+			if (linked) {
+				expect(
+					screen.getByRole("button", { name: "紐付けを外す" })
+				).toBeInTheDocument()
+				expect(
+					screen.queryByRole("button", { name: "取引を削除" })
+				).not.toBeInTheDocument()
+				return
+			}
+
+			const remove = screen.getByRole("button", { name: "取引を削除" })
+			await user.click(remove)
+			let dialog = within(await screen.findByRole("dialog"))
+			await user.click(dialog.getByRole("button", { name: "やめる" }))
+			expect(ipc).not.toHaveBeenCalledWith(
+				"delete_transaction",
+				expect.anything()
+			)
+
+			await user.click(remove)
+			dialog = within(await screen.findByRole("dialog"))
+			await user.click(dialog.getByRole("button", { name: "削除する" }))
+			expect(ipc).toHaveBeenCalledWith("delete_transaction", { id: 77 })
+			const form = await screen.findByRole("form", { name: "候補を確定する" })
+			expect(
+				await within(form).findByRole("img", { name: "レシートの画像" })
+			).toBeInTheDocument()
+		}
+	)
+
 	it("同じ買い物の取引があれば、新しく作らずに紐付けられる", async () => {
 		const user = userEvent.setup()
 		receipts = [

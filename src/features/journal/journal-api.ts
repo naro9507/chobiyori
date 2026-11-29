@@ -155,10 +155,18 @@ export function useCreateSimpleTransaction(fiscalYear: number | null) {
 }
 
 export function useDeleteTransaction() {
-	const onSuccess = useInvalidateBooks()
+	const invalidateBooks = useInvalidateBooks()
+	const queryClient = useQueryClient()
 	return useMutation({
 		mutationFn: (id: number) => callCommand<null>("delete_transaction", { id }),
-		onSuccess,
+		onSuccess: () =>
+			Promise.all([
+				invalidateBooks(),
+				queryClient.invalidateQueries({ queryKey: ["inbox"] }),
+				queryClient.invalidateQueries({ queryKey: ["receipts"] }),
+				queryClient.invalidateQueries({ queryKey: ["attachments"] }),
+				queryClient.invalidateQueries({ queryKey: ["reconciliation"] }),
+			]),
 	})
 }
 

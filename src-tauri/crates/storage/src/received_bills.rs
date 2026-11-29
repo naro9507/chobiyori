@@ -56,7 +56,7 @@ pub fn save(conn: &Connection, input: &ReceivedBillInput) -> AppResult<()> {
     if due_date.is_empty() {
         return Err(AppError::field(ErrorCode::Required, "dueDate"));
     }
-    if !journal::parse_date(due_date).is_some_and(|(year, _, _)| year > 0) {
+    if journal::parse_date(due_date).is_none_or(|(year, _, _)| year <= 0) {
         return Err(AppError::field(ErrorCode::InvalidFormat, "dueDate"));
     }
     if input
