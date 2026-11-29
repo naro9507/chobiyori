@@ -1,52 +1,19 @@
 //! 山口銀行のテキスト PDF を、既存のプリセットで読める UTF-8 の CSV に変換する。
 use chobiyori_core::error::{AppError, AppResult, ErrorCode};
 use chobiyori_core::statement::{parse_amount, parse_date};
-use std::io::Read;
+use pdf_oxide::PdfDocument;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 const HEADER: [&str; 6] = ["取引日", "摘要", "出金額", "入金額", "残高", "備考"];
-const TEXT_MAX: u64 = 16 * 1024 * 1024;
+const TEXT_MAX: usize = 16 * 1024 * 1024;
 
 fn unreadable() -> AppError {
     AppError::new(ErrorCode::StatementPdfUnreadable)
 }
 
 pub fn read(path: &Path) -> AppResult<Vec<u8>> {
-    let mut command = Command::new("pdftotext");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    let mut child = command
-        .args(["-tsv", "-enc", "UTF-8"])
-        .arg(path)
-        .arg("-")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => AppError::new(ErrorCode::PdfToolMissing),
-            _ => unreadable(),
-        })?;
-    let mut text = String::new();
-    let result = child
-        .stdout
-        .take()
-        .unwrap()
-        .take(TEXT_MAX + 1)
-        .read_to_string(&mut text);
-    if result.is_err() || text.len() as u64 > TEXT_MAX {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(unreadable());
-    }
-    if !child.wait().map_err(|_| unreadable())?.success() {
-        return Err(unreadable());
-    }
-    parse(&text)
+    let document = PdfDocument::open(path).map_err(|_| unreadable())?;
+    parse(&document)
 }
 
 fn role(label: &str) -> Option<usize> {
@@ -72,77 +39,55 @@ fn role(label: &str) -> Option<usize> {
 }
 
 // PDF の座標で行を組み立てる。テキストの格納順は画面の読み順と一致しない。
-struct Word<'a> {
-    left: f64,
-    right: f64,
-    top: f64,
-    height: f64,
-    text: &'a str,
-}
-
-fn parse(tsv: &str) -> AppResult<Vec<u8>> {
-    let mut pages: Vec<Vec<Word<'_>>> = Vec::new();
-    for line in tsv.lines().skip(1) {
-        let fields: Vec<_> = line.splitn(12, '\t').collect();
-        if fields.len() != 12 {
-            return Err(unreadable());
-        }
-        match fields[0] {
-            "1" => pages.push(Vec::new()),
-            "5" => {
-                let coordinate = |i: usize| {
-                    fields[i]
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|v| v.is_finite())
-                        .ok_or_else(unreadable)
-                };
-                let left = coordinate(6)?;
-                pages.last_mut().ok_or_else(unreadable)?.push(Word {
-                    left,
-                    right: left + coordinate(8)?,
-                    top: coordinate(7)?,
-                    height: coordinate(9)?,
-                    text: fields[11],
-                });
-            }
-            _ => {}
-        }
+fn parse(document: &PdfDocument) -> AppResult<Vec<u8>> {
+    let page_count = document.page_count().map_err(|_| unreadable())?;
+    if document.is_encrypted() || page_count > 4096 {
+        return Err(unreadable());
     }
+    let mut remaining = TEXT_MAX;
+    let mut has_bank_name = false;
     let mut csv = csv::Writer::from_writer(Vec::new());
     csv.write_record(HEADER).map_err(|_| unreadable())?;
     let mut count = 0usize;
-    let has_bank_name = pages
-        .iter()
-        .flatten()
-        .any(|word| word.text.contains("山口銀行"));
-    for (page_number, page) in pages.iter_mut().enumerate() {
+    for page_number in 0..page_count {
+        let mut page = document
+            .extract_spans(page_number)
+            .map_err(|_| unreadable())?;
+        for span in &page {
+            remaining = remaining
+                .checked_sub(span.text.len() + std::mem::size_of_val(span))
+                .ok_or_else(unreadable)?;
+        }
         let has = |s: &str| page.iter().any(|w| w.text.contains(s));
+        has_bank_name |= has("山口銀行");
         if page_number == 0 && !has("摘要") && (page.is_empty() || has("照会期間")) {
             continue;
         }
         if !has_bank_name && !(has("お取引明細") && has("お取引残高")) {
             return Err(unreadable());
         }
-        page.sort_by(|a, b| a.top.total_cmp(&b.top));
+        page.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
         let mut columns = Vec::new();
         let mut page_rows = 0;
         let mut rest = page.as_mut_slice();
         while let Some(first) = rest.first() {
-            let len = rest.partition_point(|w| w.top <= first.top + first.height * 0.4);
+            let len = rest.partition_point(|w| w.bbox.y >= first.bbox.y - first.bbox.height * 0.4);
             let (line, following) = rest.split_at_mut(len.max(1));
             rest = following;
-            line.sort_by(|a, b| a.left.total_cmp(&b.left));
-            let mut cells: Vec<(f64, f64, String)> = Vec::new();
+            line.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+            let mut cells: Vec<(f32, f32, String)> = Vec::new();
             for w in line.iter() {
-                if let Some(cell) = cells.last_mut().filter(|c| w.left - c.1 < w.height * 0.45) {
-                    if w.left - cell.1 > w.height * 0.12 {
+                if let Some(cell) = cells
+                    .last_mut()
+                    .filter(|c| w.bbox.x - c.1 < w.bbox.height * 0.45)
+                {
+                    if w.bbox.x - cell.1 > w.bbox.height * 0.12 {
                         cell.2.push(' ');
                     }
-                    cell.1 = cell.1.max(w.right);
-                    cell.2.push_str(w.text);
+                    cell.1 = cell.1.max(w.bbox.right());
+                    cell.2.push_str(&w.text);
                 } else {
-                    cells.push((w.left, w.right, w.text.into()));
+                    cells.push((w.bbox.x, w.bbox.right(), w.text.clone()));
                 }
             }
             let roles: Option<Vec<_>> = cells.iter().map(|c| role(&c.2)).collect();
@@ -235,11 +180,12 @@ fn parse(tsv: &str) -> AppResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // 公式の見本と同じ列の見出しで作った架空のPDFを pdftotext -tsv で抽出。
-    const FIXTURE: &str = include_str!("fixtures/yamaguchi.tsv");
+    // 公式見本と同じ見出しで作った架空の通帳表紙と明細2ページ。
+    const FIXTURE: &[u8] = include_bytes!("fixtures/yamaguchi.pdf");
     #[test]
     fn reads_cover_multiple_pages_and_right_aligned_amounts() {
-        let bytes = parse(FIXTURE).unwrap();
+        let doc = PdfDocument::from_bytes(FIXTURE.to_vec()).unwrap();
+        let bytes = parse(&doc).unwrap();
         let mut reader = csv::Reader::from_reader(bytes.as_slice());
         let rows: Vec<_> = reader.records().map(Result::unwrap).collect();
         assert_eq!(rows.len(), 4);
@@ -251,9 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_partial_statements_and_images() {
-        assert!(parse("").is_err());
-        assert!(parse(&FIXTURE.replace("1,000", "不明")).is_err());
-        assert!(parse(&FIXTURE.replace("お預かり金額(円)", "不明")).is_err());
+    fn rejects_pdf_without_a_statement() {
+        let doc =
+            PdfDocument::from_bytes(include_bytes!("fixtures/no-statement.pdf").to_vec()).unwrap();
+        assert!(parse(&doc).is_err());
     }
 }

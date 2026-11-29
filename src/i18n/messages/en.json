@@ -455,7 +455,6 @@
 		"unknown": "Something went wrong. Please try again.",
 		"unencodable": "Some characters (such as emoji) cannot be written in Shift_JIS. Save with UTF-8 instead.",
 		"fontNotFound": "No Japanese font for PDF was found on this computer. Save as CSV, or try on a computer with Yu Gothic (Windows) or Hiragino (Mac).",
-		"pdfToolMissing": "Install Poppler’s pdftotext, add it to PATH, and restart the app to read PDFs.",
 		"statementPdfUnreadable": "Could not read the statement. Choose a Yamaguchi Bank PDF with selectable text and columns for date, description, withdrawals, deposits, and balance.",
 		"fileRead": "The file could not be read. Check the file type (CSV or Excel) and choose it again.",
 		"fileWrite": "The file could not be saved. Try a different folder.",

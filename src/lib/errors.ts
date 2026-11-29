@@ -27,7 +27,6 @@ export type ErrorCode =
 	| "unencodable"
 	| "fontNotFound"
 	| "fileRead"
-	| "pdfToolMissing"
 	| "statementPdfUnreadable"
 	| "fileWrite"
 	| "importBlocked"
