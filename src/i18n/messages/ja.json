@@ -751,6 +751,7 @@
 		"noYearReceiptHint": "日付の読み間違いなら「読み取った値を直す」で直してください。記録しないなら「対象外にする」を選んでください。",
 		"noYearStatementHint": "記録しない明細なら「対象外にする」を選んでください。",
 		"accountRequiredHint": "確定するには、科目を選んでください。",
+		"statementHasMore": "このPDFには続きの明細があります。照会結果の次のページもPDFに保存して取り込んでください。",
 		"statementHint": "カードや銀行のCSV・Excel、または山口銀行の個人口座の明細PDFを選んでください。明細は内容を確認して確定すると帳簿に入ります。",
 		"chooseStatement": "明細のファイルを選ぶ",
 		"openedLabel": "開いた明細",

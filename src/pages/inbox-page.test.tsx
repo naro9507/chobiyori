@@ -237,6 +237,38 @@ beforeEach(() => {
 })
 
 describe("取込受信箱", () => {
+	it("照会結果に続きがあるときは次ページの保存を案内する", async () => {
+		const fallback = ipc.getMockImplementation()
+		await ipc.withImplementation(
+			async (command: string, ...args) => {
+				if (command === "open_statement") {
+					return {
+						fileName: "bank.pdf",
+						matched: null,
+						guess: definition,
+						hasMore: true,
+					}
+				}
+				return fallback?.(command, ...args)
+			},
+			async () => {
+				const user = userEvent.setup()
+				renderPage()
+				await user.click(
+					await screen.findByRole("link", {
+						name: "銀行・カードの明細を取り込む",
+					})
+				)
+				await user.click(
+					await screen.findByRole("button", { name: "明細のファイルを選ぶ" })
+				)
+				expect(
+					await screen.findByText(/このPDFには続きの明細があります/)
+				).toBeInTheDocument()
+			}
+		)
+	})
+
 	it("候補はルールの科目を入れた状態で開き、確定すると次の候補に進む", async () => {
 		const user = userEvent.setup()
 		renderPage()

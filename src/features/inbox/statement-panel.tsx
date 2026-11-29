@@ -122,6 +122,11 @@ export function StatementPanel() {
 						{t("chosenFile")}{" "}
 						<span className="font-bold">{opened.fileName}</span>
 					</p>
+					{opened.hasMore && (
+						<p role="status" className="text-sm">
+							{t("statementHasMore")}
+						</p>
+					)}
 					<Field label={t("applyFormat")} className="max-w-sm">
 						<NativeSelect
 							value={format?.id ?? ""}
