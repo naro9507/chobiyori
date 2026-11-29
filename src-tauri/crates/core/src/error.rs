@@ -45,7 +45,6 @@ pub enum ErrorCode {
     FontNotFound,
     /// ファイルを読めない（形式が違う、壊れている、開けない）
     FileRead,
-    PdfToolMissing,
     StatementPdfUnreadable,
     /// ファイルを保存できない
     FileWrite,

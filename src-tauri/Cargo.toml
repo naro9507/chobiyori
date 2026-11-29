@@ -49,6 +49,7 @@ rusqlite = { workspace = true }
 csv = { workspace = true }
 encoding_rs = "0.8.44"
 calamine = { version = "0.38.0", default-features = false }
+pdf_oxide = { version = "=0.3.78", default-features = false }
 # PDF は日本語を PC のフォント（游ゴシック・ヒラギノなど）で書き、使った文字だけを埋め込む
 krilla = { version = "0.8.2", default-features = false, features = ["simple-text", "raster-images"] }
 ttf-parser = "0.25.1"
