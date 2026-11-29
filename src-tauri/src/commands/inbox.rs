@@ -127,7 +127,10 @@ pub async fn open_statement(
 ) -> AppResult<Option<OpenedStatement>> {
     let Some(path) = files::open_path(
         app,
-        ("CSV / Excel", &["csv", "txt", "tsv", "xlsx", "xlsm", "xls"]),
+        (
+            "CSV / Excel / PDF",
+            &["csv", "txt", "tsv", "xlsx", "xlsm", "xls", "pdf"],
+        ),
     )
     .await
     else {
@@ -139,8 +142,14 @@ pub async fn open_statement(
     if size > FILE_MAX {
         return Err(AppError::new(ErrorCode::FileRead));
     }
-    let bytes = std::fs::read(&path).map_err(|_| AppError::new(ErrorCode::FileRead))?;
     let file_name = files::file_name(&path);
+    let bytes = if statement_file::is_pdf(&file_name) {
+        tauri::async_runtime::spawn_blocking(move || crate::import::statement_pdf::read(&path))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::StatementPdfUnreadable))??
+    } else {
+        std::fs::read(&path).map_err(|_| AppError::new(ErrorCode::FileRead))?
+    };
     let guess = statement_file::guess(&bytes, &file_name)?;
     let matched = statement_file::matching_format(&bytes, &file_name, &all_formats(&db)?);
     *state.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(Opened {
