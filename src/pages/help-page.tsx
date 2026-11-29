@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { useConfirm } from "@/components/ui/confirm-dialog"
 import { Input } from "@/components/ui/input"
+import { FeedbackCard } from "@/features/help/feedback-card"
 import { helpSections, matchesHelp } from "@/features/help/help-content"
 import { useHelpArticles } from "@/features/help/use-help-articles"
 import { useJournalMasters } from "@/features/journal/use-master-items"
@@ -117,6 +118,7 @@ export function HelpPage() {
 					</a>
 				))}
 			</nav>
+			{!selectedArticle && !query.trim() && <FeedbackCard />}
 			{articles.length === 0 && <p role="status">{t("empty")}</p>}
 			{helpSections.map((section) => {
 				const rows = articles.filter((a) => a.section === section)

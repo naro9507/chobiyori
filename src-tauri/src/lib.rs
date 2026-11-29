@@ -52,6 +52,7 @@ pub fn run() {
         .manage(commands::security::RestoreState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app::app_info,
+            commands::app::open_feedback_form,
             commands::security::book_status,
             commands::security::create_books,
             commands::security::unlock_books,

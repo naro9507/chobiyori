@@ -1977,6 +1977,10 @@
 	},
 	"help": {
 		"search": "ヘルプを検索",
+		"feedbackTitle": "バグ報告・機能リクエスト",
+		"feedbackDescription": "ログイン不要の受付フォームで、バグ報告や機能リクエストを送れます。画像や動画を添付する前に、個人情報や帳簿の内容を隠してください。",
+		"feedbackOpen": "受付フォームを開く",
+		"feedbackOpenFailed": "ブラウザを開けませんでした。もう一度お試しください。",
 		"empty": "見つかりません。別のことばで探してください。",
 		"backToHelp": "ヘルプの一覧に戻る",
 		"openScreen": "「{screen}」へ",

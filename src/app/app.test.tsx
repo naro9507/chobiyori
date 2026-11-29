@@ -1,7 +1,8 @@
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
+import { mockIPC } from "@tauri-apps/api/mocks"
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useSettingsStore } from "@/stores/settings-store"
 import { navItems } from "./navigation"
 import { AppProviders } from "./providers"
@@ -21,6 +22,10 @@ function renderApp(path = "/") {
 
 beforeEach(() => {
 	useSettingsStore.setState({ locale: "ja", theme: "light" })
+})
+
+afterEach(() => {
+	vi.unstubAllEnvs()
 })
 
 describe("アプリの枠", () => {
@@ -47,6 +52,38 @@ describe("アプリの枠", () => {
 		).toBeInTheDocument()
 		expect(router.state.location.pathname).toBe("/help")
 	})
+
+	it("ヘルプから設定されたログイン不要の受付フォームを開ける", async () => {
+		const user = userEvent.setup()
+		vi.stubEnv(
+			"VITE_CHOBIYORI_FEEDBACK_FORM_URL",
+			"https://example.com/feedback"
+		)
+		renderApp("/help")
+		const form = await screen.findByRole("link", {
+			name: "受付フォームを開く",
+		})
+
+		expect(form).toHaveAttribute("href", "https://example.com/feedback")
+		expect(form).toHaveAccessibleDescription(/ログイン不要/)
+
+		const ipc = vi.fn(() => null)
+		mockIPC(ipc)
+		await user.click(form)
+		expect(ipc).toHaveBeenCalledWith("open_feedback_form", {})
+	})
+
+	it.each(["", "http://example.com/feedback", "https://user@example.com"])(
+		"受付フォームの URL が未設定または無効ならリンクを表示しない (%s)",
+		async (url) => {
+			vi.stubEnv("VITE_CHOBIYORI_FEEDBACK_FORM_URL", url)
+			renderApp("/help")
+			await screen.findByRole("heading", { level: 2, name: "はじめての方へ" })
+			expect(
+				screen.queryByRole("link", { name: "受付フォームを開く" })
+			).not.toBeInTheDocument()
+		}
+	)
 
 	it("ブラウザでホームを開いても、アプリの状態は表示しない", async () => {
 		renderApp()

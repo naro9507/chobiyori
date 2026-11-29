@@ -1,5 +1,7 @@
-//! アプリ自体の情報を返すコマンド。
+//! アプリの情報と、開発元への案内を扱うコマンド。
 
+use chobiyori_core::error::{AppError, AppResult, ErrorCode};
+use reqwest::Url;
 use serde::Serialize;
 
 /// 画面に表示するアプリの情報。
@@ -24,6 +26,22 @@ impl AppInfo {
 #[tauri::command]
 pub fn app_info() -> AppInfo {
     AppInfo::current()
+}
+
+/// ビルド時に指定した受付フォームを OS のブラウザで開く。
+#[tauri::command]
+pub async fn open_feedback_form() -> AppResult<()> {
+    let url = option_env!("VITE_CHOBIYORI_FEEDBACK_FORM_URL")
+        .and_then(|value| Url::parse(value.trim()).ok())
+        .filter(|url| {
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+        .ok_or_else(|| AppError::new(ErrorCode::FileWrite))?;
+    tauri_plugin_opener::open_url(url.as_str(), None::<&str>)
+        .map_err(|_| AppError::new(ErrorCode::FileWrite))
 }
 
 #[cfg(test)]
