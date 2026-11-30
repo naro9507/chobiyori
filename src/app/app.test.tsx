@@ -53,34 +53,73 @@ describe("アプリの枠", () => {
 		expect(router.state.location.pathname).toBe("/help")
 	})
 
-	it("ヘルプから設定されたログイン不要の受付フォームを開ける", async () => {
+	it("ヘルプから種類に合った問い合わせメールを作成できる", async () => {
 		const user = userEvent.setup()
-		vi.stubEnv(
-			"VITE_CHOBIYORI_FEEDBACK_FORM_URL",
-			"https://example.com/feedback"
-		)
+		vi.stubEnv("VITE_CHOBIYORI_FEEDBACK_EMAIL", "support+app@example.org")
 		renderApp("/help")
-		const form = await screen.findByRole("link", {
-			name: "受付フォームを開く",
+		const bug = await screen.findByRole("link", {
+			name: "バグをメールで報告する",
+		})
+		const feature = screen.getByRole("link", {
+			name: "機能をメールでリクエストする",
 		})
 
-		expect(form).toHaveAttribute("href", "https://example.com/feedback")
-		expect(form).toHaveAccessibleDescription(/ログイン不要/)
+		const bugUrl = new URL(bug.getAttribute("href") ?? "")
+		const featureUrl = new URL(feature.getAttribute("href") ?? "")
+		expect(bugUrl.protocol).toBe("mailto:")
+		expect(bugUrl.pathname).toBe("support+app@example.org")
+		expect(bugUrl.searchParams.get("subject")).toBe("【帳日和・バグ報告】")
+		expect(bugUrl.searchParams.get("body")).toContain("【再現手順】\r\n")
+		expect(featureUrl.searchParams.get("subject")).toBe(
+			"【帳日和・機能リクエスト】"
+		)
+		expect(featureUrl.searchParams.get("body")).toContain(
+			"【具体的な利用場面】"
+		)
+		expect(bug).toHaveAccessibleDescription(/メールの作成画面で添付/)
 
 		const ipc = vi.fn(() => null)
 		mockIPC(ipc)
-		await user.click(form)
-		expect(ipc).toHaveBeenCalledWith("open_feedback_form", {})
+		await user.click(bug)
+		expect(ipc).toHaveBeenCalledWith("open_feedback_email", {
+			subject: "【帳日和・バグ報告】",
+			body: expect.stringContaining("【再現手順】"),
+		})
+		await user.click(feature)
+		expect(ipc).toHaveBeenCalledWith("open_feedback_email", {
+			subject: "【帳日和・機能リクエスト】",
+			body: expect.stringContaining("【具体的な利用場面】"),
+		})
 	})
 
-	it.each(["", "http://example.com/feedback", "https://user@example.com"])(
-		"受付フォームの URL が未設定または無効ならリンクを表示しない (%s)",
+	it("メールソフトを開けなければ、宛先とテンプレートを表示する", async () => {
+		const user = userEvent.setup()
+		vi.stubEnv("VITE_CHOBIYORI_FEEDBACK_EMAIL", "support@example.org")
+		renderApp("/help")
+		const link = await screen.findByRole("link", {
+			name: "バグをメールで報告する",
+		})
+		mockIPC(() => {
+			throw new Error("No mail handler")
+		})
+
+		await user.click(link)
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			/メールソフトを開けません/
+		)
+		expect(
+			screen.getByText(/宛先.*support@example.org/).closest("details")
+		).toHaveAttribute("open")
+	})
+
+	it.each(["", "http://example.com/feedback", "support@example.org,other.org"])(
+		"問い合わせ先が未設定または無効ならリンクを表示しない (%s)",
 		async (url) => {
-			vi.stubEnv("VITE_CHOBIYORI_FEEDBACK_FORM_URL", url)
+			vi.stubEnv("VITE_CHOBIYORI_FEEDBACK_EMAIL", url)
 			renderApp("/help")
 			await screen.findByRole("heading", { level: 2, name: "はじめての方へ" })
 			expect(
-				screen.queryByRole("link", { name: "受付フォームを開く" })
+				screen.queryByRole("link", { name: "バグをメールで報告する" })
 			).not.toBeInTheDocument()
 		}
 	)
