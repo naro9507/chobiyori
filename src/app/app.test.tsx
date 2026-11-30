@@ -1,7 +1,8 @@
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
+import { mockIPC } from "@tauri-apps/api/mocks"
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useSettingsStore } from "@/stores/settings-store"
 import { navItems } from "./navigation"
 import { AppProviders } from "./providers"
@@ -21,6 +22,10 @@ function renderApp(path = "/") {
 
 beforeEach(() => {
 	useSettingsStore.setState({ locale: "ja", theme: "light" })
+})
+
+afterEach(() => {
+	vi.unstubAllEnvs()
 })
 
 describe("アプリの枠", () => {
@@ -47,6 +52,75 @@ describe("アプリの枠", () => {
 		).toBeInTheDocument()
 		expect(router.state.location.pathname).toBe("/help")
 	})
+
+	it("ヘルプから種類に合った問い合わせメールを作成できる", async () => {
+		const user = userEvent.setup()
+		vi.stubEnv("VITE_CHOBIYORI_FEEDBACK_EMAIL", "support+app@example.org")
+		renderApp("/help")
+		const bug = await screen.findByRole("link", {
+			name: "バグをメールで報告する",
+		})
+		const feature = screen.getByRole("link", {
+			name: "機能をメールでリクエストする",
+		})
+
+		const bugUrl = new URL(bug.getAttribute("href") ?? "")
+		const featureUrl = new URL(feature.getAttribute("href") ?? "")
+		expect(bugUrl.protocol).toBe("mailto:")
+		expect(bugUrl.pathname).toBe("support+app@example.org")
+		expect(bugUrl.searchParams.get("subject")).toBe("【帳日和・バグ報告】")
+		expect(bugUrl.searchParams.get("body")).toBe("【起きたこと】")
+		expect(featureUrl.searchParams.get("subject")).toBe(
+			"【帳日和・機能リクエスト】"
+		)
+		expect(featureUrl.searchParams.get("body")).toBe("【あったら助かる機能】")
+		expect(bug).toHaveAccessibleDescription(/メールの作成画面で添付/)
+
+		const ipc = vi.fn(() => null)
+		mockIPC(ipc)
+		await user.click(bug)
+		expect(ipc).toHaveBeenCalledWith("open_feedback_email", {
+			subject: "【帳日和・バグ報告】",
+			body: "【起きたこと】",
+		})
+		await user.click(feature)
+		expect(ipc).toHaveBeenCalledWith("open_feedback_email", {
+			subject: "【帳日和・機能リクエスト】",
+			body: "【あったら助かる機能】",
+		})
+	})
+
+	it("メールソフトを開けなければ、宛先とテンプレートを表示する", async () => {
+		const user = userEvent.setup()
+		vi.stubEnv("VITE_CHOBIYORI_FEEDBACK_EMAIL", "support@example.org")
+		renderApp("/help")
+		const link = await screen.findByRole("link", {
+			name: "バグをメールで報告する",
+		})
+		mockIPC(() => {
+			throw new Error("No mail handler")
+		})
+
+		await user.click(link)
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			/メールソフトを開けません/
+		)
+		expect(
+			screen.getByText(/宛先.*support@example.org/).closest("details")
+		).toHaveAttribute("open")
+	})
+
+	it.each(["", "http://example.com/feedback", "support@example.org,other.org"])(
+		"問い合わせ先が未設定または無効ならリンクを表示しない (%s)",
+		async (url) => {
+			vi.stubEnv("VITE_CHOBIYORI_FEEDBACK_EMAIL", url)
+			renderApp("/help")
+			await screen.findByRole("heading", { level: 2, name: "はじめての方へ" })
+			expect(
+				screen.queryByRole("link", { name: "バグをメールで報告する" })
+			).not.toBeInTheDocument()
+		}
+	)
 
 	it("ブラウザでホームを開いても、アプリの状態は表示しない", async () => {
 		renderApp()
