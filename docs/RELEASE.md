@@ -29,7 +29,7 @@ Google のデスクトップ用クライアントシークレットは実行フ�
 
 ## バグ報告・機能リクエストの受付を設定する
 
-ログインせずに送信できるフォームを用意する。フォームでは種類（バグ報告・機能リクエスト）、件名、詳細を入力でき、画像（PNG・JPEG など）や動画（MP4・MOV など）を任意で添付できるようにする。回答と添付ファイルの閲覧は運営者だけに制限し、フォームにファイルの上限と個人情報を伏せる案内を表示する。
+[受付フォームの運用手順](../infra/feedback/README.md)に従って、Cloudflare に受付フォームを作る。Terraform の出力 `feedback_form_url` が回答者用の HTTPS URL。
 
 GitHub のリポジトリの Settings → Secrets and variables → Actions → Variables に `VITE_CHOBIYORI_FEEDBACK_FORM_URL` を登録する。値は回答者用の HTTPS URL。手元のビルドでは、同名の環境変数をシェルで設定してからビルドする。URL は配布アプリに含まれる。URL が空か無効なときは、ヘルプの受付フォームへの入口を表示しない。
 
