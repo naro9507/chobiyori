@@ -69,13 +69,11 @@ describe("アプリの枠", () => {
 		expect(bugUrl.protocol).toBe("mailto:")
 		expect(bugUrl.pathname).toBe("support+app@example.org")
 		expect(bugUrl.searchParams.get("subject")).toBe("【帳日和・バグ報告】")
-		expect(bugUrl.searchParams.get("body")).toContain("【再現手順】\r\n")
+		expect(bugUrl.searchParams.get("body")).toBe("【起きたこと】")
 		expect(featureUrl.searchParams.get("subject")).toBe(
 			"【帳日和・機能リクエスト】"
 		)
-		expect(featureUrl.searchParams.get("body")).toContain(
-			"【具体的な利用場面】"
-		)
+		expect(featureUrl.searchParams.get("body")).toBe("【あったら助かる機能】")
 		expect(bug).toHaveAccessibleDescription(/メールの作成画面で添付/)
 
 		const ipc = vi.fn(() => null)
@@ -83,12 +81,12 @@ describe("アプリの枠", () => {
 		await user.click(bug)
 		expect(ipc).toHaveBeenCalledWith("open_feedback_email", {
 			subject: "【帳日和・バグ報告】",
-			body: expect.stringContaining("【再現手順】"),
+			body: "【起きたこと】",
 		})
 		await user.click(feature)
 		expect(ipc).toHaveBeenCalledWith("open_feedback_email", {
 			subject: "【帳日和・機能リクエスト】",
-			body: expect.stringContaining("【具体的な利用場面】"),
+			body: "【あったら助かる機能】",
 		})
 	})
 

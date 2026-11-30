@@ -8,7 +8,6 @@ import {
 	CardHeader,
 	CardTitle,
 } from "@/components/ui/card"
-import { useAppInfo } from "@/features/app-info/app-info"
 import { useTranslations } from "@/i18n/use-translations"
 import { callCommand, isTauri } from "@/lib/tauri"
 
@@ -48,12 +47,11 @@ function FeedbackEmailCard({ email }: { email: string }) {
 	const [showTemplates, setShowTemplates] = useState(false)
 	const [openFailed, setOpenFailed] = useState(false)
 	const inDesktop = isTauri() && import.meta.env.MODE !== "mock"
-	const { data: appInfo } = useAppInfo()
 	const templates = feedbackTemplates.map(({ label, subject, body }) => ({
 		key: label,
 		label: t(label),
 		subject: t(subject),
-		body: t(body, { version: appInfo?.version ?? "" }),
+		body: t(body),
 	}))
 
 	return (

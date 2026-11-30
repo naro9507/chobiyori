@@ -29,7 +29,7 @@ Google のデスクトップ用クライアントシークレットは実行フ�
 
 ## バグ報告・機能リクエストの受付を設定する
 
-利用者に公開してよい受信用メールアドレスを用意する。GitHub のリポジトリの Settings → Secrets and variables → Actions → Variables に `VITE_CHOBIYORI_FEEDBACK_EMAIL` を登録する。値は半角のメールアドレス1件。手元のビルドでは同名の環境変数をシェルで設定する。
+利用者に公開してよい受信用メールアドレスを、GitHub のリポジトリの Settings → Secrets and variables → Actions → Secrets に `VITE_CHOBIYORI_FEEDBACK_EMAIL` として登録する。値は半角のメールアドレス1件。手元のビルドでは同名の環境変数をシェルで設定する。
 
 メールアドレスは配布アプリに含まれる。空か無効なときは、ヘルプの問い合わせ欄を表示しない。
 

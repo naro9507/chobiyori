@@ -138,7 +138,7 @@ jobs:
           CHOBIYORI_GOOGLE_CALENDAR_CLIENT_ID: ${{ vars.CHOBIYORI_GOOGLE_CALENDAR_CLIENT_ID }}
           CHOBIYORI_GOOGLE_CALENDAR_CLIENT_SECRET: ${{ secrets.CHOBIYORI_GOOGLE_CALENDAR_CLIENT_SECRET }}
           CHOBIYORI_OUTLOOK_CALENDAR_CLIENT_ID: ${{ vars.CHOBIYORI_OUTLOOK_CALENDAR_CLIENT_ID }}
-          VITE_CHOBIYORI_FEEDBACK_EMAIL: ${{ vars.VITE_CHOBIYORI_FEEDBACK_EMAIL }}
+          VITE_CHOBIYORI_FEEDBACK_EMAIL: ${{ secrets.VITE_CHOBIYORI_FEEDBACK_EMAIL }}
         with:
           # -- 以降は cargo に渡す。Cargo.lock と違う版の crate を使わない
           args: ${{ matrix.args }} ${{ steps.signing.outputs.args }} -- --locked
