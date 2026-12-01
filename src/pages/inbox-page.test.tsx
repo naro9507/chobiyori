@@ -438,15 +438,15 @@ describe("取込受信箱", () => {
 				case "preview_statement":
 					return {
 						...preview,
-						sample: [
-							{
-								row: 2,
-								date: "2026-10-01",
-								merchant: "入金テスト",
-								spend: -1080,
-								memo: "",
-							},
-						],
+						rowCount: 9,
+						validCount: 7,
+						sample: Array.from({ length: 7 }, (_, index) => ({
+							row: index + 2,
+							date: "2026-10-01",
+							merchant: "入金テスト",
+							spend: -1080,
+							memo: "",
+						})),
 					}
 				default:
 					return base?.(command, args)
@@ -458,6 +458,8 @@ describe("取込受信箱", () => {
 		await user.click(
 			screen.getByRole("button", { name: "新しいテンプレートを作る" })
 		)
+		expect(screen.getByRole("table", { name: "列の役割" })).toBeInTheDocument()
+		expect(screen.queryByText(/ファイルの先頭を表示しています/)).toBeNull()
 		await user.type(screen.getByLabelText("テンプレート名"), "テスト銀行")
 		await user.selectOptions(screen.getByLabelText("明細の種類"), "bank")
 		await user.selectOptions(
@@ -522,7 +524,10 @@ describe("取込受信箱", () => {
 			await screen.findByLabelText("使用するテンプレート"),
 			"テスト銀行"
 		)
-		expect(await screen.findByText("入金テスト")).toBeInTheDocument()
+		const sampleTable = await screen.findByRole("table", {
+			name: /明細 7 件のうち先頭 5 件/,
+		})
+		expect(within(sampleTable).getAllByText("入金テスト")).toHaveLength(5)
 		await user.click(screen.getByRole("button", { name: "受信箱に入れる" }))
 		expect(ipc).toHaveBeenCalledWith("import_statement", {
 			formatId: 5,
