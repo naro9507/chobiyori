@@ -364,7 +364,13 @@ export function FormatEditor({
 					)}
 					<div className="overflow-x-auto rounded-lg border">
 						<table className="w-full text-xs">
-							<caption className="sr-only">{t("previewLabel")}</caption>
+							{previewRows.length > 0 ? (
+								<caption className="px-2 py-1.5 text-left text-muted-foreground">
+									{t("previewLabel")}
+								</caption>
+							) : (
+								<caption className="sr-only">{t("rolesTitle")}</caption>
+							)}
 							<thead className="border-b bg-muted/50">
 								<tr>
 									{opened && (
@@ -495,6 +501,7 @@ export function PreviewSummary({
 	const t = useTranslations("inbox")
 	const tApp = useTranslations("app")
 	const listSeparator = useTranslations("app")("listSeparator")
+	const sample = showSample ? p.sample.slice(0, 5) : []
 	return (
 		<div className="flex flex-col gap-2 text-sm">
 			<p className="font-medium">{t("trialTitle")}</p>
@@ -542,10 +549,15 @@ export function PreviewSummary({
 					</Badge>
 				)
 			)}
-			{showSample && p.sample.length > 0 && (
+			{sample.length > 0 && (
 				<div className="overflow-x-auto rounded-lg border">
 					<table className="w-full text-left text-sm">
-						<caption className="sr-only">{t("parsedSample")}</caption>
+						<caption className="px-2 py-1.5 text-left text-muted-foreground">
+							{t("parsedSample", {
+								shown: sample.length,
+								total: p.validCount,
+							})}
+						</caption>
 						<thead className="border-b bg-muted/50">
 							<tr>
 								{(
@@ -564,7 +576,7 @@ export function PreviewSummary({
 							</tr>
 						</thead>
 						<tbody>
-							{p.sample.slice(0, 5).map((row) => (
+							{sample.map((row) => (
 								<tr key={row.row} className="border-b last:border-b-0">
 									<td className="num px-2 py-1.5">{row.row}</td>
 									<td className="num whitespace-nowrap px-2 py-1.5">

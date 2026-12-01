@@ -245,7 +245,14 @@ describe("v1 の操作導線", () => {
 			screen.queryByRole("button", { name: "請求書を新しく作る" })
 		).not.toBeInTheDocument()
 	})
-	it("白色の年度では現金出納帳を初めに表示し、売上帳へ切り替えられる", async () => {
+	it("白色の年度では現金出納帳を初めに表示し、売上帳へ切り替えられる", async ({
+		onTestFinished,
+	}) => {
+		vi.useFakeTimers({ toFake: ["Date"] })
+		onTestFinished(() => {
+			vi.useRealTimers()
+		})
+		vi.setSystemTime(new Date(2026, 10, 15))
 		const user = userEvent.setup()
 		renderApp("/ledgers")
 		const cash = await screen.findByRole("tab", { name: "現金・預金出納帳" })
