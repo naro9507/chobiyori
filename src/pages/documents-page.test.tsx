@@ -89,6 +89,7 @@ const mailDraft = {
 beforeEach(() => {
 	useSettingsStore.setState({ locale: "ja", theme: "light" })
 	ipc.mockReset()
+	let draft: DocumentRecord | null = null
 	const settings: DocumentSettings = {
 		phone: "",
 		email: "",
@@ -122,7 +123,7 @@ beforeEach(() => {
 						},
 					]
 				case "list_documents":
-					return [issued]
+					return draft ? [issued, draft] : [issued]
 				case "get_document":
 					return issued
 				case "document_mail_guidance":
@@ -165,14 +166,16 @@ beforeEach(() => {
 				case "preview_document":
 					return { pages: [], logo: null, seal: null }
 				case "create_document":
-					return {
+				case "update_document":
+					draft = {
 						...issued,
 						id: 2,
 						number: null,
 						status: "draft",
 						displayStatus: "draft",
-						...args?.input,
+						...(args?.input as DocumentInput),
 					}
+					return draft
 				default:
 					return null
 			}
@@ -369,6 +372,7 @@ describe("書類の画面", () => {
 		const call = ipc.mock.calls.find(
 			([command]) => command === "create_document"
 		)
+		expect(await screen.findByText("下書きを保存しました。")).toBeVisible()
 		expect(call?.[1].input).toMatchObject({
 			kind: "invoice",
 			recipientName: "山田商店 御中",
@@ -377,6 +381,15 @@ describe("書類の画面", () => {
 			lines: [
 				{ name: "デザイン", quantity: 150, unitPrice: 20000, taxRate: 10 },
 			],
+		})
+		const title = screen.getByLabelText(/^件名/)
+		await user.type(title, "更新した件名")
+		expect(screen.queryByText("下書きを保存しました。")).not.toBeInTheDocument()
+		await user.click(screen.getByRole("button", { name: "下書きを保存" }))
+		expect(await screen.findByText("下書きを保存しました。")).toBeVisible()
+		expect(ipc).toHaveBeenCalledWith("update_document", {
+			id: 2,
+			input: expect.objectContaining({ title: "更新した件名" }),
 		})
 	})
 })
@@ -428,6 +441,7 @@ it("単価の空欄を示し、一覧に戻るときは破棄を選べる", asyn
 	await user.click(screen.getByRole("button", { name: "下書きを保存" }))
 	expect(screen.getByLabelText(/^単価/)).toHaveAttribute("aria-invalid", "true")
 	expect(ipc.mock.calls.some(([cmd]) => cmd === "create_document")).toBe(false)
+	expect(screen.queryByText("下書きを保存しました。")).not.toBeInTheDocument()
 	await user.click(screen.getByRole("button", { name: "一覧に戻る" }))
 	await user.click(
 		within(await screen.findByRole("dialog")).getByRole("button", {

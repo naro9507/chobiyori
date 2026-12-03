@@ -23,6 +23,7 @@ import type {
 } from "@/features/inbox/inbox-api"
 import type { Account } from "@/features/master/master-api"
 import { useSettingsStore } from "@/stores/settings-store"
+import { chooseComboboxOption } from "@/test/choose-combobox-option"
 
 // Rust 側のコマンドの返し方。各テストの mockImplementation で決める
 const ipc = vi.fn()
@@ -300,6 +301,74 @@ describe("取込受信箱", () => {
 		})
 		// 同じ取引がすでにあるかもしれない候補には印を出す
 		expect(await screen.findByText("同じ取引があるかも")).toBeInTheDocument()
+	})
+
+	it("按分後の円額が出てから確定でき、科目を変えると按分率も変わる", async () => {
+		const fallback = ipc.getMockImplementation()
+		const preview = vi
+			.fn<(percent: number) => Promise<[number, number]>>()
+			.mockRejectedValueOnce({ code: "unknown" })
+			.mockImplementation(async (percent) =>
+				percent === 50 ? [270, 270] : [324, 216]
+			)
+		ipc.mockImplementation(async (command, args) => {
+			if (command === "list_inbox") return [item(1, "架空電話", 540, 3)]
+			if (command === "list_accounts") {
+				return [
+					...accounts,
+					account(6, "605", "通信費", "expense", {
+						defaultAllocationRuleId: 7,
+					}),
+				]
+			}
+			if (command === "list_allocation_rules") {
+				return [{ id: 7, rounding: "floor", businessPercent: 50 }]
+			}
+			if (command === "preview_inbox_allocation")
+				return preview(args.input.allocationPercent)
+			return fallback?.(command, args)
+		})
+		const user = userEvent.setup()
+		renderPage()
+		const form = within(
+			await screen.findByRole("form", { name: "候補を確定する" })
+		)
+		const accountField = form.getByLabelText("何に使ったか（科目）")
+		const percent = form.getByLabelText("事業に使った割合（%）")
+		const confirm = form.getByRole("button", { name: "確定する" })
+
+		await chooseComboboxOption(user, accountField, "605 通信費", "605")
+		expect(percent).toHaveValue("50")
+		const retry = await form.findByRole("button", { name: "もう一度計算する" })
+		expect(confirm).toBeDisabled()
+		expect(ipc).not.toHaveBeenCalledWith(
+			"confirm_inbox_item",
+			expect.anything()
+		)
+		await user.click(retry)
+		expect(
+			await form.findByText("事業分（経費）270 円・私用分（事業主貸）270 円")
+		).toBeVisible()
+		expect(confirm).toBeEnabled()
+
+		await user.clear(percent)
+		await user.type(percent, "101")
+		expect(confirm).toBeDisabled()
+		expect(percent).toHaveAccessibleDescription(/0〜100 の整数/)
+		await user.clear(percent)
+		await user.type(percent, "60")
+		expect(
+			await form.findByText("事業分（経費）324 円・私用分（事業主貸）216 円")
+		).toBeVisible()
+
+		await chooseComboboxOption(user, accountField, "610 消耗品費", "610")
+		expect(percent).toHaveValue("")
+		expect(form.queryByText(/事業分（経費）/)).not.toBeInTheDocument()
+		await user.click(confirm)
+		expect(ipc).toHaveBeenCalledWith("confirm_inbox_item", {
+			id: 1,
+			input: expect.objectContaining({ accountId: 3, allocationPercent: null }),
+		})
 	})
 
 	it("確認待ちの候補を一括で選択し、解除できる", async () => {

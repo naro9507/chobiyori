@@ -32,7 +32,7 @@ import { useEntryIntent } from "@/stores/entry-intent-store"
 type View =
 	| { mode: "list" }
 	| { mode: "new"; kind: DocumentKind }
-	| { mode: "open"; id: number }
+	| { mode: "open"; id: number; draftSaved?: boolean }
 	| { mode: "received" }
 
 const statusFilters: (DisplayStatus | "all")[] = [
@@ -73,6 +73,8 @@ function DocumentsView({ newInvoice }: { newInvoice: boolean }) {
 	)
 	const documents = useDocuments()
 	const open = (d: DocumentRecord) => setView({ mode: "open", id: d.id })
+	const openSavedDraft = (d: DocumentRecord) =>
+		setView({ mode: "open", id: d.id, draftSaved: true })
 	const navigate = useNavigate()
 	const back = () => {
 		setView({ mode: "list" })
@@ -83,7 +85,12 @@ function DocumentsView({ newInvoice }: { newInvoice: boolean }) {
 	if (view.mode === "new") {
 		return (
 			<Page screen="documents">
-				<NewDocument kind={view.kind} onBack={back} onOpen={open} />
+				<NewDocument
+					kind={view.kind}
+					onBack={back}
+					onOpen={open}
+					onSaved={openSavedDraft}
+				/>
 			</Page>
 		)
 	}
@@ -92,7 +99,13 @@ function DocumentsView({ newInvoice }: { newInvoice: boolean }) {
 		return (
 			<Page screen="documents">
 				{d ? (
-					<OpenDocument document={d} onBack={back} onOpen={open} />
+					<OpenDocument
+						document={d}
+						draftSaved={view.draftSaved}
+						onBack={back}
+						onOpen={open}
+						onSaved={openSavedDraft}
+					/>
 				) : (
 					<Loader2 aria-hidden="true" className="size-4 animate-spin" />
 				)}
@@ -156,10 +169,12 @@ function NewDocument({
 	kind,
 	onBack,
 	onOpen,
+	onSaved,
 }: {
 	kind: DocumentKind
 	onBack: () => void
 	onOpen: (d: DocumentRecord) => void
+	onSaved: (d: DocumentRecord) => void
 }) {
 	const t = useTranslations("documents")
 	const tApp = useTranslations("app")
@@ -193,7 +208,7 @@ function NewDocument({
 						}}
 						kind={kind}
 						defaults={defaults.data}
-						onSaved={onOpen}
+						onSaved={onSaved}
 						onIssued={onOpen}
 						onDeleted={onBack}
 					/>
@@ -211,12 +226,16 @@ function NewDocument({
 
 function OpenDocument({
 	document: d,
+	draftSaved,
 	onBack,
 	onOpen,
+	onSaved,
 }: {
 	document: DocumentRecord
+	draftSaved?: boolean
 	onBack: () => void
 	onOpen: (d: DocumentRecord) => void
+	onSaved: (d: DocumentRecord) => void
 }) {
 	const t = useTranslations("documents")
 	const tApp = useTranslations("app")
@@ -253,12 +272,13 @@ function OpenDocument({
 						key={d.id}
 						kind={d.kind}
 						document={d}
+						draftSaved={draftSaved}
 						defaults={{
 							issueDate: d.issueDate,
 							dueDate: d.dueDate,
 							notes: d.notes,
 						}}
-						onSaved={onOpen}
+						onSaved={onSaved}
 						onIssued={onOpen}
 						onDeleted={onBack}
 					/>

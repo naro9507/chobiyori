@@ -301,6 +301,15 @@ pub async fn inbox_pending_count(db: State<'_, Database>) -> AppResult<i64> {
 }
 
 #[tauri::command]
+pub async fn preview_inbox_allocation(
+    db: State<'_, Database>,
+    id: i64,
+    input: ConfirmInput,
+) -> AppResult<[i64; 2]> {
+    inbox::preview_allocation(&db.conn(), id, &input)
+}
+
+#[tauri::command]
 pub async fn confirm_inbox_item(
     db: State<'_, Database>,
     id: i64,

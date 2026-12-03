@@ -105,6 +105,7 @@ export function DocumentEditor({
 	document,
 	defaults,
 	onDirtyChange,
+	draftSaved,
 	onSaved,
 	onIssued,
 	onDeleted,
@@ -113,6 +114,7 @@ export function DocumentEditor({
 	document?: DocumentRecord
 	defaults: { issueDate: string; dueDate: string | null; notes: string }
 	onDirtyChange: (dirty: boolean) => void
+	draftSaved?: boolean
 	onSaved: (d: DocumentRecord) => void
 	onIssued: (d: DocumentRecord) => void
 	onDeleted: () => void
@@ -203,6 +205,7 @@ export function DocumentEditor({
 	const saveDraft = () => {
 		setAttempted(true)
 		if (form.lines.some(priceInvalid)) return
+		action.reset()
 		save.mutate(
 			{ id: savedId, input },
 			{
@@ -500,6 +503,11 @@ export function DocumentEditor({
 						</Button>
 					)}
 				</div>
+				<p role="status" className="text-sm text-success empty:hidden">
+					{draftSaved && form === original && !busy && !error
+						? t("draftSaved")
+						: ""}
+				</p>
 				<p className="text-muted-foreground text-xs">{t("issueHint")}</p>
 			</form>
 

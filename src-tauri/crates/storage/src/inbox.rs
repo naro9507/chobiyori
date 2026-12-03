@@ -367,7 +367,7 @@ fn to_transaction(
     conn: &Connection,
     item: &InboxItem,
     input: &ConfirmInput,
-) -> AppResult<(i64, TransactionInput)> {
+) -> AppResult<(i64, TransactionInput, Option<allocation::Allocation>)> {
     let date = input.date.clone().unwrap_or_else(|| item.date.clone());
     let Some((year, _, _)) = journal::parse_date(date.trim()) else {
         return Err(AppError::field(ErrorCode::InvalidFormat, "date"));
@@ -446,6 +446,7 @@ fn to_transaction(
         payment.side = Side::Debit;
         vec![payment, counter]
     };
+    let mut allocation_preview = None;
     if item.spend > 0 {
         if let Some(percent) = input.allocation_percent {
             if !(0..=100).contains(&percent) {
@@ -453,11 +454,19 @@ fn to_transaction(
             }
             let drawings = transactions::owner_accounts(conn)?.drawings;
             let rounding = transactions::account_rounding(conn, input.account_id)?;
-            // 経費の行（口座・ポイントの行より前）を後ろから分ける
+            let mut totals = allocation::Allocation {
+                business: 0,
+                private: 0,
+            };
+            // 税率別の経費行を後ろから分け、仕訳と同じ端数処理で合計する。
             let expense_lines = lines.iter().filter(|l| l.side == Side::Debit).count();
             for index in (0..expense_lines).rev() {
+                let parts = allocation::allocate(lines[index].amount, percent, rounding);
+                totals.business += parts.business;
+                totals.private += parts.private;
                 lines = allocation::split_line(&lines, index, drawings, percent, rounding);
             }
+            allocation_preview = Some(totals);
         }
     }
     let memo = master::optional(&input.memo, MEMO_MAX, "memo")?;
@@ -476,7 +485,19 @@ fn to_transaction(
             },
             lines,
         },
+        allocation_preview,
     ))
+}
+
+/// 記帳時と同じ仕訳を組み立てて、実際に分ける金額だけを返す。
+pub fn preview_allocation(conn: &Connection, id: i64, input: &ConfirmInput) -> AppResult<[i64; 2]> {
+    let item = get(conn, id)?;
+    let (_, _, preview) = to_transaction(conn, &item, input)?;
+    let parts = preview.ok_or(AppError::field(
+        ErrorCode::InvalidFormat,
+        "allocationPercent",
+    ))?;
+    Ok([parts.business, parts.private])
 }
 
 /// 1 件を確定する（呼び出し側の DB トランザクションの中で）。
@@ -509,7 +530,7 @@ fn confirm_in(conn: &Connection, id: i64, input: &ConfirmInput) -> AppResult<Tra
             )?
         }
         None => {
-            let (year, transaction) = to_transaction(conn, &item, input)?;
+            let (year, transaction, _) = to_transaction(conn, &item, input)?;
             transactions::insert_kind(conn, year, &transaction, TransactionKind::Normal)?
         }
     };
@@ -1248,17 +1269,37 @@ pub(crate) mod tests {
             )
         );
 
-        // 家事按分しても貸借が合う（経費の行だけを分ける）
+        // ポイントを含む税率別の経費を、それぞれ切り捨ててから合計する。
         let r = read(3);
-        let saved = confirm(
-            &db,
-            r.inbox_item_id.unwrap(),
-            &ConfirmInput {
-                allocation_percent: Some(50),
-                ..input(supplies)
+        let item_id = r.inbox_item_id.unwrap();
+        receipts::save_fields(
+            &db.conn(),
+            r.id,
+            &receipts::ReceiptFields {
+                reduced_amount: 217,
+                points_as: PointsAs::Owner,
+                ..fields
             },
         )
         .unwrap();
+        let allocation_input = ConfirmInput {
+            allocation_percent: Some(50),
+            ..input(supplies)
+        };
+        let preview = preview_allocation(&db.conn(), item_id, &allocation_input).unwrap();
+        assert_eq!(preview, [657, 659]); // 1,099 円と 217 円をそれぞれ按分する
+        assert_eq!(
+            get(&db.conn(), item_id).unwrap().status,
+            InboxStatus::Pending
+        );
+        let saved = confirm(&db, item_id, &allocation_input).unwrap();
+        let business: i64 = saved
+            .lines
+            .iter()
+            .filter(|l| l.side == Side::Debit && l.account_id == supplies)
+            .map(|l| l.amount)
+            .sum();
+        assert_eq!(business, preview[0]);
         let debit: i64 = saved
             .lines
             .iter()

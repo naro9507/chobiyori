@@ -175,6 +175,7 @@ pub fn run() {
             commands::inbox::import_statement,
             commands::inbox::list_inbox,
             commands::inbox::inbox_pending_count,
+            commands::inbox::preview_inbox_allocation,
             commands::inbox::confirm_inbox_item,
             commands::inbox::confirm_inbox_items,
             commands::inbox::set_inbox_ignored,
