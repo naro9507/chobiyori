@@ -81,6 +81,7 @@ export type BackupSettings = {
 	isDefault: boolean
 	files: BackupFile[]
 	bookSize: number
+	autoFailed?: boolean
 }
 
 export type BackupSummary = {

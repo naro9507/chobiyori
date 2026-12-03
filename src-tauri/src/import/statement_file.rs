@@ -72,19 +72,8 @@ fn csv_table(text: &str, delimiter: Delimiter) -> AppResult<Vec<Vec<String>>> {
     Ok(table)
 }
 
-/// Excel の日付（1900 年からの日数）を `YYYY-MM-DD` にする。
-fn excel_date(serial: f64) -> String {
-    // 1899-12-30 を 0 日とする（Excel の 1900 年のうるう年の誤りを含めた数え方）
-    let days = serial.floor() as i64 - 25_569; // 1970-01-01 からの日数
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+fn excel_date(date: &calamine::ExcelDateTime) -> String {
+    let (year, month, day, ..) = date.to_ymd_hms_milli();
     format!("{year:04}/{month:02}/{day:02}")
 }
 
@@ -116,7 +105,7 @@ fn excel_table(bytes: &[u8]) -> AppResult<Vec<Vec<String>>> {
             Data::Float(v) if v.fract() == 0.0 => format!("{}", *v as i64),
             Data::Float(v) => v.to_string(),
             Data::Bool(v) => v.to_string(),
-            Data::DateTime(d) => excel_date(d.as_f64()),
+            Data::DateTime(d) => excel_date(d),
             Data::DateTimeIso(s) | Data::DurationIso(s) => s.clone(),
             Data::Error(_) => String::new(),
         }));
@@ -359,12 +348,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn excel_serial_dates() {
-        assert_eq!(excel_date(45_000.0), "2023/03/15");
-        assert_eq!(excel_date(41_640.0), "2014/01/01");
-    }
-
-    #[test]
     fn shift_jis_tab_separated_files_are_read() {
         let (bytes, _, _) =
             encoding_rs::SHIFT_JIS.encode("日付\t内容\t金額\n2026/10/01\t文具店\t1,080\n");
@@ -381,6 +364,15 @@ pub(crate) mod tests {
             table(&bytes, "明細.txt", TextEncoding::Utf8, Delimiter::Tab).unwrap_err(),
             AppError::field(ErrorCode::FileRead, "encoding")
         );
+    }
+
+    #[test]
+    fn excel_serial_dates_respect_the_workbook_epoch() {
+        use calamine::{ExcelDateTime, ExcelDateTimeType};
+        let windows = ExcelDateTime::new(46_357.0, ExcelDateTimeType::DateTime, false);
+        let mac = ExcelDateTime::new(44_895.0, ExcelDateTimeType::DateTime, true);
+        assert_eq!(excel_date(&windows), "2026/12/01");
+        assert_eq!(excel_date(&mac), "2026/12/01");
     }
 
     #[test]

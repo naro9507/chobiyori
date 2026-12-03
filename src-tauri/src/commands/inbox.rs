@@ -260,12 +260,13 @@ pub async fn import_statement(
     let read = with_opened(&state, |opened| {
         Ok((
             opened.file_name.clone(),
+            chobiyori_storage::attachments::sha256_hex(&opened.bytes),
             statement_file::read_with(&opened.bytes, &opened.file_name, &format.definition)?,
         ))
     })?;
-    let (file_name, statement) = match read {
-        (_, Err(diff)) => return Ok(StatementImport::Mismatch { diff }),
-        (name, Ok(s)) => (name, s),
+    let (file_name, statement_hash, statement) = match read {
+        (_, _, Err(diff)) => return Ok(StatementImport::Mismatch { diff }),
+        (name, hash, Ok(statement)) => (name, hash, statement),
     };
     if !statement.errors.is_empty() {
         return Ok(StatementImport::Problems {
@@ -277,7 +278,9 @@ pub async fn import_statement(
         added,
         restored,
         duplicates,
-    } = db.transaction(|tx| inbox::add_statement(tx, &format, &file_name, &statement.rows))?;
+    } = db.transaction(|tx| {
+        inbox::add_statement(tx, &format, &file_name, &statement_hash, &statement.rows)
+    })?;
     Ok(StatementImport::Imported {
         added,
         restored,

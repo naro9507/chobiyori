@@ -69,6 +69,7 @@ export type OpenedStatement = {
 export type RowProblem =
 	| "unreadableDate"
 	| "unreadableAmount"
+	| "bothWithdrawalAndDeposit"
 	| "zeroAmount"
 	| "blank"
 export type RowNote = { row: number; problem: RowProblem }

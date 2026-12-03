@@ -167,6 +167,15 @@ pub fn attach(conn: &Connection, id: i64, transaction_id: i64) -> AppResult<()> 
 
 /// 取引への手動添付だけを外す。レシートの紐付けは受信箱で外す。
 pub fn detach(conn: &Connection, id: i64, transaction_id: i64) -> AppResult<()> {
+    let (year, date): (i64, String) = conn
+        .query_row(
+            "SELECT fiscal_year, date FROM transactions WHERE id = ?1",
+            [transaction_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or(AppError::field(ErrorCode::NotFound, "transactionId"))?;
+    crate::locks::ensure_date_open(conn, year, &date)?;
     let changed = conn.execute(
         "DELETE FROM transaction_attachments WHERE attachment_id = ?1 AND transaction_id = ?2",
         params![id, transaction_id],
@@ -184,7 +193,14 @@ pub fn detach(conn: &Connection, id: i64, transaction_id: i64) -> AppResult<()> 
             ErrorCode::NotFound
         }));
     }
-    remove_unused(conn, id)
+    remove_unused(conn, id)?;
+    crate::audit::event(
+        conn,
+        "attachment",
+        "detach",
+        Some(year),
+        Some(serde_json::json!({ "attachmentId": id, "transactionId": transaction_id })),
+    )
 }
 
 pub(crate) fn remove_unused(conn: &Connection, id: i64) -> AppResult<()> {

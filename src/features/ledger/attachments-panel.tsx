@@ -1,6 +1,7 @@
 import { Paperclip, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
+import { useConfirm } from "@/components/ui/confirm-dialog"
 import {
 	useAttachFiles,
 	useAttachments,
@@ -25,6 +26,7 @@ export function AttachmentsPanel({
 	const list = useAttachments(transactionId)
 	const attach = useAttachFiles()
 	const remove = useDeleteAttachment(transactionId)
+	const confirm = useConfirm()
 	const [shown, setShown] = useState<number | null>(null)
 	const files = list.data ?? []
 	const error = list.error ?? attach.error ?? remove.error
@@ -80,7 +82,17 @@ export function AttachmentsPanel({
 									variant="ghost"
 									aria-label={t("remove", { name: file.fileName })}
 									disabled={remove.isPending}
-									onClick={() => remove.mutate(file.id)}
+									onClick={async () => {
+										if (
+											await confirm({
+												message: t("removeWarning", { name: file.fileName }),
+												confirmLabel: t("remove", { name: file.fileName }),
+												destructive: true,
+											})
+										) {
+											remove.mutate(file.id)
+										}
+									}}
 								>
 									<Trash2 aria-hidden="true" />
 								</Button>

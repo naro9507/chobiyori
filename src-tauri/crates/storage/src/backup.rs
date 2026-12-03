@@ -334,6 +334,13 @@ pub fn restore(db: &Database, source: &Path, password: Option<&str>, dir: &Path)
     let ready = connect(&incoming, key.as_ref().map(Password::as_str))?;
     migrate(&ready)?;
     audit::ensure_restore_preserves_book_history(&live, &ready)?;
+    // 保存先は復元先の PC の設定を使う。未設定なら既定の保存先へ戻す。
+    let saved_dir: Option<String> = rusqlite::OptionalExtension::optional(live.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        [DIR_SETTING],
+        |row| row.get(0),
+    ))?;
+    set_dir(&ready, saved_dir.as_deref().map(Path::new))?;
     // 別の端末で作ったログイン設定を引き継がない。
     ready.execute(
         "DELETE FROM settings WHERE key=?1",
@@ -367,6 +374,8 @@ pub(crate) fn replace_locked(
     if !matches!(result, StepResult::Done) {
         return Err(AppError::new(ErrorCode::FileWrite));
     }
+    // SQLite のバックアップ API による入れ替えは total_changes に含まれない。
+    db.mark_backup_needed();
     Ok(())
 }
 
@@ -497,6 +506,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(log.entries[0].action, "restore");
+    }
+
+    #[test]
+    fn restored_books_keep_the_local_backup_dir_and_create_a_new_auto_backup() {
+        let old = tempfile::tempdir().unwrap();
+        let previous = books(old.path());
+        set_dir(&previous.conn(), Some(&old.path().join("old-folder"))).unwrap();
+        add(&previous, 500);
+        let name = create(&previous, old.path(), BackupKind::Manual).unwrap();
+
+        let new = tempfile::tempdir().unwrap();
+        let db = books(new.path());
+        let selected = new.path().join("local-folder");
+        set_dir(&db.conn(), Some(&selected)).unwrap();
+        restore(&db, &old.path().join(name), None, &selected).unwrap();
+        assert_eq!(dir(&db.conn(), new.path()).unwrap(), selected);
+        assert_eq!(list(&selected).unwrap().len(), 1);
+        let automatic = auto(&db, &selected).unwrap().unwrap();
+        assert_eq!(
+            inspect(&selected.join(automatic), Some("correct horse"))
+                .unwrap()
+                .transactions,
+            1
+        );
+        assert!(auto(&db, &selected).unwrap().is_none());
     }
 
     #[test]

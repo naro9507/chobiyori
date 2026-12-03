@@ -67,6 +67,11 @@ export function BackupCard() {
 				<CardDescription>{t("restorePasswordNote")}</CardDescription>
 			</CardHeader>
 			<CardContent className="flex flex-col gap-5">
+				{data?.autoFailed && (
+					<p role="alert" className="text-destructive text-sm">
+						{t("autoFailed")}
+					</p>
+				)}
 				{settings.error && (
 					<p role="alert" className="text-destructive text-sm">
 						{errorMessage(settings.error)}

@@ -213,6 +213,7 @@ pub struct BackupSettings {
     pub files: Vec<BackupFile>,
     /// 帳簿のファイルの大きさ（バイト）。証憑の画像も含む
     pub book_size: u64,
+    pub auto_failed: bool,
 }
 
 fn backup_dir(db: &Database, files: &BookFiles) -> AppResult<PathBuf> {
@@ -230,6 +231,7 @@ pub async fn backup_settings(
         dir: dir.to_string_lossy().into_owned(),
         files: backup::list(&dir)?,
         book_size: book_size(&files.path),
+        auto_failed: backup_failure_marker(&files).is_file(),
     })
 }
 
@@ -248,7 +250,9 @@ fn book_size(path: &std::path::Path) -> u64 {
 #[tauri::command]
 pub async fn backup_now(db: State<'_, Database>, files: State<'_, BookFiles>) -> AppResult<String> {
     let dir = backup_dir(&db, &files)?;
-    backup::create(&db, &dir, BackupKind::Manual)
+    let name = backup::create(&db, &dir, BackupKind::Manual)?;
+    let _ = std::fs::remove_file(backup_failure_marker(&files));
+    Ok(name)
 }
 
 /// 保存先のフォルダを選ぶ。やめたら false。
@@ -345,15 +349,27 @@ pub async fn restore_backup(
     Ok(())
 }
 
-/// 終了するときの自動バックアップ。失敗しても終了は止めない（ログには名前や金額を出さない）。
+fn backup_failure_marker(files: &BookFiles) -> PathBuf {
+    files.path.with_extension("backup-failed")
+}
+
+/// 終了時の失敗を次の起動時に知らせる。マーカーファイルには帳簿の情報を保存しない。
 pub fn backup_on_exit(app: &AppHandle) {
     let (Some(db), Some(files)) = (app.try_state::<Database>(), app.try_state::<BookFiles>())
     else {
         return;
     };
     let result = backup_dir(&db, &files).and_then(|dir| backup::auto(&db, &dir));
-    if let Err(error) = result {
-        eprintln!("終了時のバックアップに失敗しました: {error}");
+    let marker = backup_failure_marker(&files);
+    match result {
+        Ok(Some(_)) => {
+            let _ = std::fs::remove_file(marker);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let _ = File::create(marker);
+            eprintln!("終了時のバックアップに失敗しました: {error}");
+        }
     }
 }
 
