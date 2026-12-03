@@ -572,6 +572,68 @@ mod tests {
     }
 
     #[test]
+    fn a_v050_book_can_be_opened_and_restored_without_losing_its_data() {
+        let old = tempfile::tempdir().unwrap();
+        let previous = books(old.path());
+        add(&previous, 500);
+        let path = previous.path().unwrap().to_path_buf();
+        let image = crate::test_support::jpeg(1);
+        let (transaction, attachment, history) = {
+            let conn = previous.conn();
+            let transaction = transactions::list(&conn, 2026, None).unwrap().remove(0);
+            let (attachment, _) = crate::attachments::add(&conn, "receipt.jpg", &image).unwrap();
+            crate::attachments::attach(&conn, attachment.id, transaction.id).unwrap();
+            conn.execute(
+                "INSERT INTO received_bills (payee, due_date, paid, transaction_id)
+                 VALUES ('取引先', '2026-03-01', 1, ?1)",
+                [transaction.id],
+            )
+            .unwrap();
+            // v0.5.0 の最終スキーマは請求書への仕訳リンクがあり、引き継ぎ用テーブルがない。
+            conn.execute_batch("DROP TABLE handoff_history; PRAGMA user_version = 17;")
+                .unwrap();
+            let history = audit::book_history(&conn, 2026).unwrap();
+            (transaction, attachment, history)
+        };
+        let name = create(&previous, old.path(), BackupKind::Manual).unwrap();
+        drop(previous);
+
+        let assert_book = |db: &Database| {
+            let conn = db.conn();
+            assert_eq!(
+                transactions::get(&conn, transaction.id).unwrap(),
+                transaction
+            );
+            let bill_transaction: i64 = conn
+                .query_row("SELECT transaction_id FROM received_bills", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(bill_transaction, transaction.id);
+            assert_eq!(
+                crate::attachments::content(&conn, attachment.id).unwrap().1,
+                image
+            );
+            assert_eq!(audit::book_history(&conn, 2026).unwrap(), history);
+            drop(conn);
+            assert!(crate::handoff::revision(db).is_ok());
+        };
+
+        let upgraded = vault::unlock(&path, "correct horse").unwrap();
+        assert_book(&upgraded);
+        let new = tempfile::tempdir().unwrap();
+        let restored = vault::create(&new.path().join("books.db"), "another password").unwrap();
+        restore(
+            &restored,
+            &old.path().join(name),
+            Some("correct horse"),
+            new.path(),
+        )
+        .unwrap();
+        assert_book(&restored);
+    }
+
+    #[test]
     fn restore_keeps_2027_book_history_and_accepts_a_complete_backup() {
         let dir = tempfile::tempdir().unwrap();
         let backups = dir.path().join("backups");

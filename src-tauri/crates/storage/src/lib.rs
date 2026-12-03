@@ -41,6 +41,9 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+const RECEIVED_BILL_TRANSACTION: &str =
+    include_str!("migrations/0017_received_bill_transaction.sql");
+
 /// スキーマの変更。番号順に 1 回だけ当てる。適用済みの番号は `PRAGMA user_version` に持つ。
 /// 一度配布したファイルは書き換えず、変更は新しいファイルとして足す。
 pub const MIGRATIONS: &[&str] = &[
@@ -60,8 +63,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0014_document_mail_template.sql"),
     include_str!("migrations/0015_received_bills.sql"),
     include_str!("migrations/0016_book_history.sql"),
-    include_str!("migrations/0017_handoff.sql"),
-    include_str!("migrations/0017_received_bill_transaction.sql"),
+    RECEIVED_BILL_TRANSACTION,
+    include_str!("migrations/0018_handoff.sql"),
 ];
 
 pub struct Database {
@@ -191,8 +194,23 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         );
         return Err(AppError::new(chobiyori_core::error::ErrorCode::Database));
     }
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+    for (index, &sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = index + 1;
+        // v0.6.0 は 17 と 18 を逆に適用していた。17 の直後に中断した場合は
+        // 引き継ぎ用テーブルができているので、未適用の請求書の変更を 18 として行う。
+        let interrupted_v060 = current == 17
+            && version == 18
+            && conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'handoff_history')
+                    AND NOT EXISTS (SELECT 1 FROM pragma_table_info('received_bills') WHERE name = 'transaction_id')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?;
+        let sql = if interrupted_v060 {
+            RECEIVED_BILL_TRANSACTION
+        } else {
+            sql
+        };
         conn.execute_batch(&format!(
             "BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;"
         ))
@@ -270,6 +288,34 @@ mod tests {
             .query_row("SELECT count(*) FROM templates", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn migration_0018_resumes_an_interrupted_v060_upgrade() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..16] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(include_str!("migrations/0018_handoff.sql"))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO handoff_history (revision) VALUES (?1)",
+            [[42_u8; 32].as_slice()],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 17).unwrap();
+
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        assert!(received_bills::list(&conn).unwrap().is_empty());
+        let revision: Vec<u8> = conn
+            .query_row("SELECT revision FROM handoff_history", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(revision, [42; 32]);
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
     }
 
     #[test]
