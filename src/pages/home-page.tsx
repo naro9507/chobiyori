@@ -49,8 +49,8 @@ export function HomePage() {
 	const newYearOpening = useOpeningBalances(
 		previous === null ? null : fiscalYear
 	)
-	const notCarried =
-		previous !== null && newYearOpening.data?.confirmed === false
+	const notCarried = newYearOpening.data?.confirmed === false
+	const carryMismatch = newYearOpening.data?.previousClosingMismatch === true
 	const selectYear = useYearStore((state) => state.select)
 
 	return (
@@ -117,12 +117,16 @@ export function HomePage() {
 					</Link>
 				</div>
 			)}
-			{notCarried && previous !== null && (
+			{(notCarried || carryMismatch) && previous !== null && (
 				<Card>
 					<CardHeader>
-						<CardTitle>{t("notCarriedTitle", { year: previous })}</CardTitle>
+						<CardTitle>
+							{t(notCarried ? "notCarriedTitle" : "carryMismatchTitle", {
+								year: previous,
+							})}
+						</CardTitle>
 						<CardDescription>
-							{t("notCarriedBody", {
+							{t(notCarried ? "notCarriedBody" : "carryMismatchBody", {
 								year: previous + 1,
 								previous,
 							})}

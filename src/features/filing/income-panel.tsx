@@ -29,6 +29,13 @@ export function IncomePanel({ fiscalYear }: { fiscalYear: number | null }) {
 	const query = useIncomeGuide(fiscalYear)
 	if (!query.data) return <QueryMessage query={query} fiscalYear={fiscalYear} />
 	const guide = query.data
+	if (guide.transferBlocked) {
+		return (
+			<p role="alert" className="text-sm text-warning">
+				{t("transferBlocked")}
+			</p>
+		)
+	}
 	const blue65 = guide.filingType === "blue65"
 	const qualifiedDeduction = guide.deductionWithQualifiedBooks
 	const mode =

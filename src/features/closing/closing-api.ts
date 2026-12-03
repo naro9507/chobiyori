@@ -10,6 +10,7 @@ export type OpeningBalances = {
 	rows: OpeningRow[]
 	totals: { assets: number; liabilitiesAndCapital: number; balanced: boolean }
 	confirmed: boolean
+	previousClosingMismatch?: boolean
 }
 
 /** Rust 側 `domain::depreciation::Method` と同じ文字列。 */
@@ -123,6 +124,8 @@ export type BsLine = {
 
 export type StatementIssueCode =
 	| "openingUnbalanced"
+	| "openingCarryMismatch"
+	| "depreciationUnposted"
 	| "closingUnbalanced"
 	| "incomeMismatch"
 	| "expensesMerged"

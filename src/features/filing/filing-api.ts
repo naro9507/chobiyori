@@ -112,6 +112,7 @@ export type IncomeGuide = {
 	incomeWithQualifiedBooks?: number | null
 	income: number
 	issueCount: number
+	transferBlocked?: boolean
 }
 
 export type DeadlineKind = "income" | "consumption"

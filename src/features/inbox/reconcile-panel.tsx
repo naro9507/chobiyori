@@ -38,6 +38,13 @@ export function ReconcilePanel() {
 			<p className="font-bold text-sm">
 				{t("pairedCount", { count: data.paired, year: fiscalYear ?? "" })}
 			</p>
+			{Boolean(data.mismatches?.length) && (
+				<ItemList
+					title={t("reconcileMismatch")}
+					hint={t("reconcileMismatchHint")}
+					items={data.mismatches ?? []}
+				/>
+			)}
 			<ItemList
 				title={t("receiptOnly")}
 				hint={t("receiptOnlyHint")}

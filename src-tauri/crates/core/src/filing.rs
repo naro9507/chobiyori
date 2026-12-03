@@ -309,11 +309,6 @@ pub fn consumption_tax(year: i64, sales: &[SalesAmount]) -> ConsumptionTax {
         *by_rate.entry(s.rate).or_default() += s.tax_included;
         *by_category.entry((s.category, s.rate)).or_default() += s.tax_included;
     }
-    let tax_of = |rate: Rate, included: i64| -> (i64, i64) {
-        let excluded = (included * 100).div_euclid(100 + rate.percent());
-        let base = round_down(excluded, 1000);
-        (excluded, base * rate.national_per_10000() / 10_000)
-    };
     let rates: Vec<RateTotal> = [Rate::Standard10, Rate::Reduced8]
         .into_iter()
         .map(|rate| {
@@ -336,7 +331,9 @@ pub fn consumption_tax(year: i64, sales: &[SalesAmount]) -> ConsumptionTax {
     // 引ける額は区分ごとの額の割合で、全体の消費税額から按分する
     let mut categories: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
     for (&(category, rate), &included) in &by_category {
-        let (_, tax) = tax_of(rate, included.max(0));
+        // 付表5-3の業種別の税額は税込額から直接割り戻す。
+        let tax = (i128::from(included.max(0)) * i128::from(rate.national_per_10000())
+            / i128::from((100 + rate.percent()) * 100)) as i64;
         let entry = categories.entry(category).or_default();
         entry.0 += included;
         entry.1 += tax;
@@ -351,12 +348,12 @@ pub fn consumption_tax(year: i64, sales: &[SalesAmount]) -> ConsumptionTax {
             national_tax: tax,
         })
         .collect();
-    let weighted: i64 = categories
+    let weighted: i128 = categories
         .iter()
-        .map(|c| c.national_tax * c.deemed_rate)
+        .map(|c| i128::from(c.national_tax) * i128::from(c.deemed_rate))
         .sum();
     let simplified_deductible = if category_tax_sum > 0 {
-        national_tax * weighted / (category_tax_sum * 100)
+        (i128::from(national_tax) * weighted / (i128::from(category_tax_sum) * 100)) as i64
     } else {
         0
     };
@@ -690,9 +687,9 @@ mod tests {
         assert_eq!(t.rates[0].tax_excluded, 2_000_454);
         assert_eq!(t.base, 2_000_000);
         assert_eq!(t.national_tax, 156_000);
-        // 区分ごと: 第 1 種 1,000,000 → 78,000、第 5 種 1,000,454 → 1,000,000 → 78,000
-        // 引ける額 = 156,000 × (78,000×90 + 78,000×50) / (156,000 × 100) = 109,200
-        assert_eq!(t.simplified.deductible, 109_200);
+        // 業種別の税額は税込額に 7.8 / 110 を掛けると 78,000 円と 78,035 円。
+        // 全体の国税をみなし仕入率で按分し、円未満を切り捨てる。
+        assert_eq!(t.simplified.deductible, 109_193);
         assert_eq!(t.simplified.national, 46_800);
         assert_eq!(t.simplified.local, 13_200);
         // 2027 年分は 2 割特例の期間の外
@@ -705,5 +702,32 @@ mod tests {
         assert_eq!(t.national_tax, 0);
         assert_eq!(t.simplified.total, 0);
         assert_eq!(t.special20.unwrap().total, 0);
+    }
+}
+
+#[cfg(test)]
+mod simplified_mixed_business_tests {
+    use super::*;
+
+    #[test]
+    fn business_tax_uses_gross_sales_before_the_aggregate_tax_base_rounding() {
+        let tax = consumption_tax(
+            2026,
+            &[
+                SalesAmount {
+                    rate: Rate::Standard10,
+                    category: 1,
+                    tax_included: 193_490,
+                },
+                SalesAmount {
+                    rate: Rate::Standard10,
+                    category: 6,
+                    tax_included: 550_990,
+                },
+            ],
+        );
+        assert_eq!(tax.national_tax, 52_728);
+        assert_eq!(tax.simplified.deductible, 27_943);
+        assert_eq!(tax.simplified.total, 31_600);
     }
 }

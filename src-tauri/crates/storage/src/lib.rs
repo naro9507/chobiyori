@@ -65,6 +65,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0016_book_history.sql"),
     RECEIVED_BILL_LINK,
     HANDOFF_HISTORY,
+    include_str!("migrations/0019_simplified_tax_snapshot.sql"),
 ];
 
 pub struct Database {

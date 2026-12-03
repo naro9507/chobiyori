@@ -80,6 +80,8 @@ texts! {
     DECLINING_BALANCE = "定率法", "Declining-balance";
     LUMP_SUM = "一括償却", "Lump-sum (3 years)";
     SMALL_ASSET = "少額の特例", "Small-asset special rule";
+    STATEMENT_PROVISIONAL_TITLE = "確認が必要な決算書", "Statement needs review";
+    STATEMENT_PROVISIONAL = "決算整理中。期首残高の繰越と減価償却の記帳を確認してください。", "Closing in progress. Check the opening balances and depreciation entries.";
     STATEMENT_NOTE = "転記の目安です。様式の番号や金額の扱いは、最新の様式と税理士に確認してください", "These figures are a guide for filling in the form. Check the latest form and a tax accountant";
     ACCOUNTS = "勘定科目", "Accounts";
     PARTNERS = "取引先", "Partners";

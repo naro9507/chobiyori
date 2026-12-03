@@ -352,6 +352,8 @@ pub struct StatementIssue {
 pub enum StatementIssueCode {
     /// 期首残高の資産の合計と、負債・資本の合計が合わない
     OpeningUnbalanced,
+    OpeningCarryMismatch,
+    DepreciationUnposted,
     /// 期末の資産の合計と、負債・資本の合計が合わない
     ClosingUnbalanced,
     /// 損益計算書の所得と、帳簿の所得が合わない
@@ -367,6 +369,15 @@ pub enum StatementIssueCode {
     /// 年末の残高がマイナスの資産・負債の行がある（固定資産の購入の記録漏れなど）。
     /// `value` は行のキーをカンマでつないだもの
     NegativeBalance,
+}
+
+impl StatementIssueCode {
+    pub fn blocks_transfer(self) -> bool {
+        matches!(
+            self,
+            Self::OpeningCarryMismatch | Self::DepreciationUnposted
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
