@@ -12,6 +12,7 @@ mod files;
 pub mod filing;
 pub mod filing_calendar_sync;
 pub mod filing_notifications;
+pub mod handoff;
 pub mod import;
 pub mod inbox;
 pub mod journal;

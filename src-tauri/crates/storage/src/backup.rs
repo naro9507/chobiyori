@@ -349,10 +349,19 @@ pub fn restore(db: &Database, source: &Path, password: Option<&str>, dir: &Path)
             .map(|n| serde_json::json!({ "file": n.to_string_lossy() })),
     )?;
 
-    create_locked(db, &live, dir, BackupKind::BeforeRestore)?;
+    replace_locked(db, &mut live, &ready, dir)
+}
+
+pub(crate) fn replace_locked(
+    db: &Database,
+    live: &mut Connection,
+    ready: &Connection,
+    dir: &Path,
+) -> AppResult<()> {
+    create_locked(db, live, dir, BackupKind::BeforeRestore)?;
     // SQLite が 1 つのトランザクションで入れ替える。途中で失敗したら元の帳簿を保つ。
     let file_write = |_| AppError::new(ErrorCode::FileWrite);
-    let result = Backup::new(&ready, &mut live)
+    let result = Backup::new(ready, live)
         .and_then(|backup| backup.step(-1))
         .map_err(file_write)?;
     if !matches!(result, StepResult::Done) {
@@ -526,6 +535,7 @@ mod tests {
             let conn = previous.conn();
             conn.execute_batch(
                 "DROP TABLE received_bills;
+                DROP TABLE handoff_history;
                 DROP TRIGGER audit_logs_no_update;
                 DROP TRIGGER audit_logs_no_delete;
                 DROP TRIGGER opening_history_insert;

@@ -13,6 +13,7 @@ use chobiyori_storage::unlock_guard::{self, Attempts};
 use chobiyori_storage::vault::{self, BookState};
 use chobiyori_storage::Database;
 use serde::Serialize;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
@@ -23,6 +24,30 @@ pub struct BookFiles {
     pub default_backup_dir: PathBuf,
     /// 起動・パスワード変更・復旧コードの発行・帳簿の入れ替えを直列に行う。
     pub access: Mutex<()>,
+}
+
+/// DB を開いているプロセスが持つ。別プロセスからの追記と引き継ぎが競合しないようにする。
+pub(super) struct ActiveBookLock {
+    _file: File,
+}
+
+impl BookFiles {
+    pub(super) fn claim(&self) -> AppResult<ActiveBookLock> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("lock"))
+            .map_err(|_| AppError::new(ErrorCode::FileWrite))?;
+        file.try_lock().map_err(|error| {
+            AppError::new(match error {
+                TryLockError::WouldBlock => ErrorCode::BooksInUse,
+                TryLockError::Error(_) => ErrorCode::FileWrite,
+            })
+        })?;
+        Ok(ActiveBookLock { _file: file })
+    }
 }
 
 /// 復元に選んだファイル。場所は画面に渡さず、ここで覚えておく。
@@ -52,7 +77,8 @@ pub async fn book_status(app: AppHandle, files: State<'_, BookFiles>) -> AppResu
 }
 
 /// 開けた帳簿をアプリに登録する。2 回目以降は何もしない（もう開いている）。
-pub(super) fn open_books(app: &AppHandle, db: Database) {
+pub(super) fn open_books(app: &AppHandle, db: Database, ownership: ActiveBookLock) {
+    app.manage(ownership);
     db.mark_backed_up(&db.conn());
     app.manage(db);
 }
@@ -73,8 +99,9 @@ pub async fn create_books(
 ) -> AppResult<()> {
     let _access = files.access.lock().unwrap_or_else(|p| p.into_inner());
     ensure_not_open(&app)?;
+    let ownership = files.claim()?;
     let db = vault::create(&files.path, &password)?;
-    open_books(&app, db);
+    open_books(&app, db, ownership);
     Ok(())
 }
 
@@ -87,13 +114,14 @@ pub async fn unlock_books(
 ) -> AppResult<()> {
     let _access = files.access.lock().unwrap_or_else(|p| p.into_inner());
     ensure_not_open(&app)?;
+    let ownership = files.claim()?;
     let db = unlock_guard::guard(
         &unlock_guard::path_for(&files.path),
         "password",
         ErrorCode::WrongPassword,
         || vault::unlock(&files.path, &password),
     )?;
-    open_books(&app, db);
+    open_books(&app, db, ownership);
     Ok(())
 }
 
@@ -107,11 +135,12 @@ pub async fn encrypt_books(
 ) -> AppResult<()> {
     let _access = files.access.lock().unwrap_or_else(|p| p.into_inner());
     ensure_not_open(&app)?;
+    let ownership = files.claim()?;
     let db = vault::encrypt_existing(&files.path, &password)?;
     let dir = backup::dir(&db.conn(), &files.default_backup_dir)?;
     // バックアップに失敗しても、暗号化した帳簿は開ける
     let _ = backup::create(&db, &dir, BackupKind::Manual);
-    open_books(&app, db);
+    open_books(&app, db, ownership);
     Ok(())
 }
 
@@ -158,6 +187,7 @@ pub async fn reset_books_password(
     let _guard = login.0.lock().await;
     let _access = files.access.lock().unwrap_or_else(|p| p.into_inner());
     ensure_not_open(&app)?;
+    let ownership = files.claim()?;
     let db = unlock_guard::guard(
         &unlock_guard::path_for(&files.path),
         "recoveryCode",
@@ -169,6 +199,7 @@ pub async fn reset_books_password(
     if let Err(error) = audit::event(&db.conn(), "books", "change_password", None, None) {
         eprintln!("パスワード再設定の履歴を保存できませんでした: {error}");
     }
+    app.manage(ownership);
     app.manage(db);
     Ok(())
 }

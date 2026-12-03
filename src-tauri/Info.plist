@@ -8,5 +8,12 @@
   <string>Chobiyori</string>
   <key>CFBundleName</key>
   <string>Chobiyori</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>帳日和で登録した端末を見つけ、同じネットワークで帳簿を直接引き継ぎます。</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_chobiyori-pair._tcp</string>
+    <string>_chobiyori-book._tcp</string>
+  </array>
 </dict>
 </plist>

@@ -5,6 +5,7 @@
 
 mod commands;
 pub mod export;
+mod handoff;
 pub mod import;
 pub mod mail;
 pub mod receipt;
@@ -50,6 +51,7 @@ pub fn run() {
         })
         .manage(commands::account_login::LoginState::default())
         .manage(commands::security::RestoreState::default())
+        .manage(handoff::HandoffState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app::app_info,
             commands::app::open_feedback_email,
@@ -65,6 +67,13 @@ pub fn run() {
             commands::security::issue_recovery_code,
             commands::security::reset_books_password,
             commands::security::backup_settings,
+            commands::handoff::handoff_registered,
+            commands::handoff::handoff_start,
+            commands::handoff::handoff_status,
+            commands::handoff::handoff_choose,
+            commands::handoff::handoff_confirm,
+            commands::handoff::handoff_stop,
+            commands::handoff::handoff_forget,
             commands::security::backup_now,
             commands::security::choose_backup_dir,
             commands::security::reset_backup_dir,
@@ -268,6 +277,7 @@ pub fn run() {
         .run(|app, event| {
             // 終了するときに、変更があればバックアップを作る（帳簿は PC の外に送らない）
             if let tauri::RunEvent::Exit = event {
+                app.state::<handoff::HandoffState>().stop_all();
                 commands::security::backup_on_exit(app);
             }
         });

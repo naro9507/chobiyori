@@ -231,6 +231,7 @@ pub async fn open_with_login(
             .map_err(|_| device::failed())??;
     let _access = files.access.lock().unwrap_or_else(|p| p.into_inner());
     ensure_not_open(&app)?;
+    let ownership = files.claim()?;
     let (db, password) = unlock_credential(&files.path, &credential)?;
     if book_binding(&db)?.as_deref() != Some(&credential.binding) {
         return Err(expired());
@@ -244,7 +245,7 @@ pub async fn open_with_login(
     }
     // 本人確認できたので、パスワードの入力回数の制限も数え直す
     unlock_guard::reset(&unlock_guard::path_for(&files.path));
-    open_books(&app, db);
+    open_books(&app, db, ownership);
     Ok(())
 }
 
