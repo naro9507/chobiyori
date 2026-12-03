@@ -1,7 +1,10 @@
+import { ChevronDown } from "lucide-react"
 import {
 	type ComponentProps,
 	type CSSProperties,
+	Fragment,
 	type KeyboardEvent,
+	useCallback,
 	useEffect,
 	useId,
 	useRef,
@@ -9,212 +12,307 @@ import {
 } from "react"
 import { Input } from "@/components/ui/input"
 import { useTranslations } from "@/i18n/use-translations"
+import { cn } from "@/lib/utils"
 
-/** 候補の 1 件。`search` はコード以外に探す対象（和名・英名・かな）。 */
-export type ComboboxItem = {
-	id: number
-	code: string
+/** 検索には表示名のほか、コード・かな・別名も使える。 */
+export type ComboboxItem<Id = number> = {
+	id: Id
 	label: string
-	search: string
+	code?: string
+	search?: string
+	group?: string
+	disabled?: boolean
 }
 
-/** 一度に出す候補の数。 */
-const MAX_OPTIONS = 8
-
-/**
- * 番号でも名前の一部でも探せる。コードが前方一致するものを先に、
- * 名前・かなに含むものを後に並べる。
- */
-export function filterItems(items: ComboboxItem[], text: string) {
-	const needle = text.trim().toLowerCase()
-	if (!needle) return items.slice(0, MAX_OPTIONS)
-	const byCode = items.filter((i) => i.code.toLowerCase().startsWith(needle))
-	const byName = items.filter(
-		(i) =>
-			!byCode.includes(i) &&
-			`${i.label} ${i.search}`.toLowerCase().includes(needle)
-	)
-	return [...byCode, ...byName].slice(0, MAX_OPTIONS)
+function normalize(text: string) {
+	return text
+		.normalize("NFKC")
+		.toLowerCase()
+		.replace(/[ァ-ヶ]/g, (kana) =>
+			String.fromCharCode(kana.charCodeAt(0) - 0x60)
+		)
+		.trim()
 }
 
-function display(item: ComboboxItem | undefined) {
-	return item ? `${item.code} ${item.label}` : ""
+function display(item: ComboboxItem<unknown> | undefined) {
+	return item?.code ? `${item.code} ${item.label}` : (item?.label ?? "")
 }
 
-/**
- * 科目や取引先を選ぶ入力欄。番号を打つか、名前の一部を打って候補から選ぶ。
- * 矢印キーで候補を選び、Enter か Tab で決める。空にすると未選択になる。
- */
-export function MasterCombobox({
+function filterItems<T extends ComboboxItem<unknown>>(
+	items: T[],
+	needle: string
+) {
+	if (!needle) return items
+	const byCode: T[] = []
+	const byName: T[] = []
+	for (const item of items) {
+		const code = normalize(item.code ?? "")
+		if (code === needle) {
+			byCode.unshift(item)
+		} else if (code.startsWith(needle)) {
+			byCode.push(item)
+		} else if (
+			normalize(`${display(item)} ${item.search ?? ""}`).includes(needle)
+		) {
+			byName.push(item)
+		}
+	}
+	return [...byCode, ...byName]
+}
+
+/** クリックで候補を開き、文字を入れると絞り込む。テンキーでの連続入力にも使う。 */
+export function MasterCombobox<Id extends number | string>({
 	items,
 	value,
 	onChange,
+	emptyLabel,
+	commitOnBlur = true,
 	className,
 	...inputProps
 }: {
-	items: ComboboxItem[]
-	value: number | null
-	onChange: (id: number | null) => void
+	items: ComboboxItem<Id>[]
+	value: Id | null
+	onChange: (id: Id | null) => void
+	emptyLabel?: string
+	commitOnBlur?: boolean
 } & Omit<ComponentProps<"input">, "value" | "onChange">) {
 	const t = useTranslations("journal")
 	const listId = useId()
-	const selected = items.find((i) => i.id === value)
-	const [text, setText] = useState(display(selected))
-	const [unmatched, setUnmatched] = useState(false)
-	const [open, setOpenState] = useState(false)
+	const [query, setQuery] = useState<string | null>(null)
+	const [position, setPosition] = useState<CSSProperties | null>(null)
 	const [active, setActive] = useState(0)
 	const inputRef = useRef<HTMLInputElement>(null)
 	const listRef = useRef<HTMLDivElement>(null)
-	// 候補は表のスクロール枠に隠れないよう、画面に固定した位置に出す
-	const [position, setPosition] = useState<CSSProperties>({})
+	const open = position !== null
+	const allItems: ComboboxItem<Id | null>[] = emptyLabel
+		? [{ id: null, label: emptyLabel }, ...items]
+		: items
+	const text = display(items.find((item) => item.id === value))
+	const needle = normalize(query ?? "")
+	const options = open ? filterItems(allItems, needle) : []
+	const activeOption = options[active]
 
-	const setOpen = (next: boolean) => {
+	const updatePosition = useCallback(() => {
 		const rect = inputRef.current?.getBoundingClientRect()
-		if (next && rect) {
-			const below = window.innerHeight - rect.bottom
-			setPosition({
-				left: rect.left,
-				minWidth: rect.width,
-				// 下に入りきらなければ上に出す
-				...(below < 300 && rect.top > below
-					? { bottom: window.innerHeight - rect.top + 4 }
-					: { top: rect.bottom + 4 }),
-			})
-		}
-		setOpenState(next)
+		if (!rect) return
+		const gap = 4
+		const below = window.innerHeight - rect.bottom
+		const above = rect.top
+		const showAbove = below < 288 && above > below
+		const width = Math.max(rect.width, 224)
+		const left = Math.max(
+			gap,
+			Math.min(rect.left, window.innerWidth - width - gap)
+		)
+		setPosition({
+			left,
+			minWidth: Math.min(width, window.innerWidth - gap * 2),
+			maxWidth: Math.min(Math.max(width, 384), window.innerWidth - left - gap),
+			maxHeight: Math.min(288, (showAbove ? above : below) - gap * 2),
+			...(showAbove
+				? { bottom: window.innerHeight - rect.top + gap }
+				: { top: rect.bottom + gap }),
+		})
+	}, [])
+
+	function openList() {
+		updatePosition()
+		const selected = allItems.findIndex((item) => item.id === value)
+		setActive(
+			selected < 0 ? allItems.findIndex((item) => !item.disabled) : selected
+		)
 	}
 
-	// 画面がスクロールしたら位置がずれるので閉じる（候補の中のスクロールは除く）
+	function closeList() {
+		setPosition(null)
+		setQuery(null)
+	}
+
+	// 表や画面をスクロールしても候補を入力欄の位置に合わせる。
 	useEffect(() => {
 		if (!open) return
-		const close = (event: Event) => {
-			if (event.target !== listRef.current) setOpenState(false)
+		const reposition = (event: Event) => {
+			if (event.target !== listRef.current) updatePosition()
 		}
-		window.addEventListener("scroll", close, true)
-		window.addEventListener("resize", close)
+		window.addEventListener("scroll", reposition, true)
+		window.addEventListener("resize", reposition)
 		return () => {
-			window.removeEventListener("scroll", close, true)
-			window.removeEventListener("resize", close)
+			window.removeEventListener("scroll", reposition, true)
+			window.removeEventListener("resize", reposition)
 		}
-	}, [open])
+	}, [open, updatePosition])
 
-	// 外から値が変わったとき（保存後に空にする、行を選び直すなど）は表示を合わせる
-	const selectedText = display(selected)
 	useEffect(() => {
-		if (!unmatched) setText(selectedText)
-	}, [selectedText, unmatched])
-
-	const options = open ? filterItems(items, text) : []
-
-	const choose = (item: ComboboxItem | undefined) => {
-		setOpen(false)
-		if (item) {
-			setUnmatched(false)
-			setText(display(item))
-			onChange(item.id)
-		}
-	}
-
-	/** 打った文字を確定する。コードが完全に一致すればそれを、なければ選んでいる候補を使う。 */
-	const commit = () => {
 		if (!open) return
-		const needle = text.trim().toLowerCase()
-		if (!needle) {
-			setOpen(false)
-			onChange(null)
-			return
-		}
-		const exact = items.find((i) => i.code.toLowerCase() === needle)
-		const item = exact ?? options[active]
-		if (item) {
-			choose(item)
-		} else {
-			setUnmatched(true)
-			onChange(null)
-			setOpen(false)
-		}
+		const list = listRef.current
+		const option = document.getElementById(`${listId}-${active}`)
+		if (!list || !option) return
+		const itemRect = option.getBoundingClientRect()
+		const listRect = list.getBoundingClientRect()
+		if (itemRect.bottom > listRect.bottom)
+			list.scrollTop += itemRect.bottom - listRect.bottom
+		else if (itemRect.top < listRect.top)
+			list.scrollTop -= listRect.top - itemRect.top
+	}, [active, listId, open])
+
+	function choose(id: Id | null) {
+		closeList()
+		if (id !== value) onChange(id)
 	}
 
-	const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-		// 日本語入力の変換中の Enter・矢印は、変換のために使う
+	/** 未確定の検索でフォーカスが外れたら、選択済みの値を表示する。 */
+	function blur() {
+		if (commitOnBlur && query !== null) {
+			if (!needle) {
+				choose(null)
+				return
+			}
+			if (activeOption && !activeOption.disabled) {
+				choose(activeOption.id)
+				return
+			}
+		}
+		closeList()
+	}
+
+	function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+		// 日本語入力の変換中の Enter・矢印は、変換のために使う。
 		if (event.nativeEvent.isComposing || event.keyCode === 229) return
-		if (event.key === "ArrowDown") {
+		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 			event.preventDefault()
-			if (!open) setOpen(true)
-			else setActive((i) => Math.min(i + 1, options.length - 1))
-		} else if (event.key === "ArrowUp") {
-			event.preventDefault()
-			setActive((i) => Math.max(i - 1, 0))
+			if (!open) {
+				openList()
+				return
+			}
+			const step = event.key === "ArrowDown" ? 1 : -1
+			for (let index = active + step; options[index]; index += step) {
+				if (!options[index].disabled) {
+					setActive(index)
+					break
+				}
+			}
 		} else if (event.key === "Enter" && open) {
-			// 候補を決める。フォームは送信しない。仕訳グリッドでは、続けて次の欄へ進む
 			event.preventDefault()
-			commit()
-		} else if (event.key === "Tab") {
-			commit()
+			if (activeOption && !activeOption.disabled) choose(activeOption.id)
+			else if (commitOnBlur && query !== null && !needle) choose(null)
+			else event.stopPropagation()
 		} else if (event.key === "Escape" && open) {
+			event.preventDefault()
 			event.stopPropagation()
-			setOpen(false)
-			setText(selectedText)
+			closeList()
 		}
 	}
 
 	return (
-		<div className="relative">
-			<Input
-				{...inputProps}
-				ref={inputRef}
-				className={className}
-				role="combobox"
-				autoComplete="off"
-				aria-autocomplete="list"
-				aria-expanded={options.length > 0}
-				aria-controls={listId}
-				aria-activedescendant={
-					options[active] ? `${listId}-${options[active].id}` : undefined
-				}
-				value={text}
-				onChange={(e) => {
-					setText(e.target.value)
-					if (unmatched && !e.target.value) setUnmatched(false)
-					setOpen(true)
-					setActive(0)
-				}}
-				onFocus={(e) => e.target.select()}
-				onBlur={commit}
-				onKeyDown={onKeyDown}
-			/>
-			{text.trim() && ((open && !options.length) || (!open && unmatched)) && (
-				<p role="status" className="text-muted-foreground text-xs">
-					{t("noCandidates")}
-				</p>
-			)}
-			{options.length > 0 && (
+		<div>
+			<div className="relative">
+				<Input
+					{...inputProps}
+					ref={inputRef}
+					className={cn(className, "pr-8")}
+					role="combobox"
+					autoComplete="off"
+					aria-autocomplete="list"
+					aria-expanded={open}
+					aria-controls={open ? listId : undefined}
+					aria-activedescendant={
+						activeOption && !activeOption.disabled
+							? `${listId}-${active}`
+							: undefined
+					}
+					placeholder={
+						inputProps.placeholder ?? emptyLabel ?? t("searchChoices")
+					}
+					value={query ?? text}
+					onChange={(e) => {
+						const next = e.target.value
+						setQuery(next)
+						if (!open) updatePosition()
+						if (listRef.current) listRef.current.scrollTop = 0
+						const normalized = normalize(next)
+						setActive(
+							!normalized && commitOnBlur && !emptyLabel
+								? -1
+								: filterItems(allItems, normalized).findIndex(
+										(item) => !item.disabled
+									)
+						)
+					}}
+					onFocus={(e) => e.currentTarget.select()}
+					onClick={(e) => {
+						if (open) return
+						openList()
+						e.currentTarget.select()
+					}}
+					onBlur={blur}
+					onKeyDown={onKeyDown}
+				/>
+				<button
+					type="button"
+					tabIndex={-1}
+					disabled={inputProps.disabled}
+					aria-label={t("toggleChoices")}
+					aria-expanded={open}
+					aria-controls={open ? listId : undefined}
+					className="absolute inset-y-0 right-0 flex w-8 items-center justify-center text-muted-foreground disabled:opacity-50"
+					onMouseDown={(e) => e.preventDefault()}
+					onClick={() => {
+						if (open) closeList()
+						else {
+							inputRef.current?.focus()
+							openList()
+						}
+					}}
+				>
+					<ChevronDown className="size-4" aria-hidden="true" />
+				</button>
+			</div>
+			{position && (
 				<div
 					ref={listRef}
 					id={listId}
 					role="listbox"
+					aria-label={t("choices")}
 					style={position}
-					className="fixed z-50 max-h-72 w-max min-w-56 max-w-sm overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground text-sm shadow-sm"
+					className="fixed z-50 w-max overflow-y-auto overscroll-contain rounded-md border bg-popover py-1 text-popover-foreground text-sm shadow-sm"
 				>
+					{options.length === 0 && (
+						<p role="status" className="px-3 py-1.5 text-muted-foreground">
+							{t("noCandidates")}
+						</p>
+					)}
 					{options.map((item, index) => (
-						<div
-							key={item.id}
-							id={`${listId}-${item.id}`}
-							role="option"
-							aria-selected={index === active}
-							tabIndex={-1}
-							// フォーカスを入力欄に残したまま選ぶ
-							onMouseDown={(e) => {
-								e.preventDefault()
-								choose(item)
-							}}
-							className="flex cursor-default gap-2 px-3 py-1.5 aria-selected:bg-accent aria-selected:text-accent-foreground"
-						>
-							<span className="num w-12 shrink-0 text-muted-foreground">
-								{item.code}
-							</span>
-							<span className="truncate">{item.label}</span>
-						</div>
+						<Fragment key={item.id ?? ""}>
+							{item.group && item.group !== options[index - 1]?.group && (
+								<div
+									role="presentation"
+									className="px-3 py-1.5 font-medium text-muted-foreground text-xs"
+								>
+									{item.group}
+								</div>
+							)}
+							<button
+								type="button"
+								id={`${listId}-${index}`}
+								role="option"
+								aria-label={display(item)}
+								tabIndex={-1}
+								disabled={item.disabled}
+								aria-selected={index === active && !item.disabled}
+								aria-disabled={item.disabled || undefined}
+								// キーボードはフォーカスを維持するため入力欄で扱う。
+								onMouseDown={(e) => e.preventDefault()}
+								onClick={() => choose(item.id)}
+								className="flex w-full cursor-default gap-2 px-3 py-1.5 text-left disabled:opacity-50 aria-selected:bg-accent aria-selected:text-accent-foreground"
+							>
+								{item.code && (
+									<span className="num min-w-10 shrink-0 text-muted-foreground">
+										{item.code}
+									</span>
+								)}
+								<span className="break-words">{item.label}</span>
+							</button>
+						</Fragment>
 					))}
 				</div>
 			)}

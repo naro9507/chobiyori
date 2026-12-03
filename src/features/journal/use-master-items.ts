@@ -1,9 +1,8 @@
 import {
-	type Account,
 	accountKind,
 	allocationRuleKind,
 	displayName,
-	type Partner,
+	type MasterRecord,
 	partnerKind,
 	subAccountKind,
 	useMasterList,
@@ -13,15 +12,15 @@ import { useSettingsStore } from "@/stores/settings-store"
 import type { Transaction } from "./journal-api"
 import type { ComboboxItem } from "./master-combobox"
 
-function toItem(
-	record: Account | Partner,
+export function masterItem<T extends MasterRecord & { kana?: string }>(
+	record: T,
 	locale: string
-): ComboboxItem & { record: typeof record } {
+): ComboboxItem & { record: T } {
 	return {
 		id: record.id,
 		code: record.code,
 		label: displayName(record, locale),
-		search: `${record.nameJa} ${record.nameEn} ${record.kana}`,
+		search: `${record.nameJa} ${record.nameEn} ${record.kana ?? ""}`,
 		record,
 	}
 }
@@ -47,14 +46,14 @@ export function useJournalMasters(
 	const accountItems = (accounts.data ?? [])
 		.filter((a) => a.isActive || keep.accounts?.includes(a.id))
 		.map((a) => {
-			const item = toItem(a, locale)
+			const item = masterItem(a, locale)
 			if (a.code === "610" && a.isSystem)
 				item.search = `${item.search} ${t("suppliesKeywords")}`
 			return item
 		})
 	const partnerItems = (partners.data ?? [])
 		.filter((p) => p.isActive || keep.partners?.includes(p.id))
-		.map((p) => toItem(p, locale))
+		.map((p) => masterItem(p, locale))
 
 	const accountById = (id: number) => accounts.data?.find((a) => a.id === id)
 	const accountLabel = (id: number) => {
@@ -73,6 +72,8 @@ export function useJournalMasters(
 				s.accountId === accountId &&
 				(s.isActive || keep.subAccounts?.includes(s.id))
 		)
+	const subAccountItemsOf = (accountId: number | null) =>
+		subAccountsOf(accountId).map((s) => masterItem(s, locale))
 	const subAccountLabel = (id: number | null) => {
 		const s = subAccounts.data?.find((s) => s.id === id)
 		return s ? displayName(s, locale) : ""
@@ -87,6 +88,7 @@ export function useJournalMasters(
 	return {
 		accounts: accounts.data ?? [],
 		subAccountsOf,
+		subAccountItemsOf,
 		subAccountLabel,
 		ruleById,
 		allocationPercentOf,

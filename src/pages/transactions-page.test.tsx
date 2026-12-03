@@ -6,10 +6,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AppProviders } from "@/app/providers"
 import { createAppRouter } from "@/app/router"
 import type { Transaction } from "@/features/journal/journal-api"
-import type { Account } from "@/features/master/master-api"
+import type { Account, Partner } from "@/features/master/master-api"
 import { useOnboarding } from "@/stores/onboarding-store"
 import { useSettingsStore } from "@/stores/settings-store"
 import { useSimpleEntryDrafts } from "@/stores/simple-entry-draft-store"
+import { chooseComboboxOption } from "@/test/choose-combobox-option"
 
 // Rust 側のコマンドの返し方。各テストの mockImplementation で決める
 const ipc = vi.fn()
@@ -51,6 +52,41 @@ const accounts = [
 	account(6, "613", "給料賃金", "expense"),
 	account(7, "106", "売掛金", "asset"),
 	account(8, "301", "事業主借", "equity"),
+]
+
+const partners: Partner[] = [
+	{
+		id: 21,
+		code: "P021",
+		nameJa: "架空文具店",
+		nameEn: "Sample Stationery",
+		kana: "カクウブングテン",
+		isActive: true,
+		inUse: false,
+		isCustomer: false,
+		isVendor: true,
+		invoiceRegistrationNo: null,
+		memo: "",
+		billingName: "",
+		email: "",
+		address: "",
+	},
+	{
+		id: 22,
+		code: "P022",
+		nameJa: "架空運送",
+		nameEn: "Sample Transport",
+		kana: "カクウウンソウ",
+		isActive: true,
+		inUse: false,
+		isCustomer: false,
+		isVendor: true,
+		invoiceRegistrationNo: null,
+		memo: "",
+		billingName: "",
+		email: "",
+		address: "",
+	},
 ]
 
 const compound: Transaction = {
@@ -187,7 +223,7 @@ beforeEach(() => {
 			case "list_accounts":
 				return accounts
 			case "list_partners":
-				return []
+				return partners
 			case "list_transactions":
 				return transactions.filter(
 					(t) => Number(t.date.slice(5, 7)) === args.month
@@ -283,14 +319,31 @@ describe("かんたん入力", () => {
 		await user.clear(date)
 		await user.type(date, "2026-03-15")
 		await user.type(within(form).getByLabelText("金額"), "1,200")
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			await within(form).findByLabelText("何に使ったか"),
-			"610 消耗品費"
+			"610 消耗品費",
+			"ボールペン"
 		)
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			within(form).getByLabelText("どこから払ったか"),
-			"101 現金"
+			"101 現金",
+			"１０１"
 		)
+		const partner = within(form).getByLabelText("取引先")
+		await user.click(partner)
+		await user.type(partner, "ぶんぐ", { skipClick: true })
+		expect(
+			within(form).queryByRole("option", { name: /架空運送/ })
+		).not.toBeInTheDocument()
+		await user.keyboard("{Enter}")
+		expect(partner).toHaveValue("P021 架空文具店")
+		await user.click(partner)
+		await user.type(partner, "該当しない名前", { skipClick: true })
+		expect(within(form).getByText(/候補がありません/)).toBeInTheDocument()
+		await user.keyboard("{Escape}")
+		expect(partner).toHaveValue("P021 架空文具店")
 		await user.type(within(form).getByLabelText("メモ"), "ペン")
 		await user.click(within(form).getByRole("button", { name: "記録する" }))
 
@@ -304,7 +357,7 @@ describe("かんたん入力", () => {
 				paymentAccountId: 1,
 				// 経費の科目に按分ルールがないので、按分しない
 				allocationPercent: null,
-				partnerId: null,
+				partnerId: 21,
 				memo: "ペン",
 			},
 		})
@@ -315,7 +368,9 @@ describe("かんたん入力", () => {
 		).toBeInTheDocument()
 		// 続けて入力できるよう、金額とメモだけを空にする
 		expect(within(form).getByLabelText("金額")).toHaveValue("")
-		expect(within(form).getByLabelText("どこから払ったか")).toHaveValue("1")
+		expect(within(form).getByLabelText("どこから払ったか")).toHaveValue(
+			"101 現金"
+		)
 		await user.click(
 			within(form).getByRole("link", { name: "この取引を確認・修正" })
 		)
@@ -392,11 +447,13 @@ describe("かんたん入力", () => {
 			await screen.findByRole("form", { name: "かんたん入力" })
 		)
 		await user.type(form.getByLabelText("金額"), "1280")
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			form.getByLabelText("何に使ったか"),
 			"610 消耗品費"
 		)
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			form.getByLabelText("どこから払ったか"),
 			"私用のお金・カードで立て替えた"
 		)
@@ -408,7 +465,11 @@ describe("かんたん入力", () => {
 		)
 		expect(form.queryByLabelText("どこに入ったか")).not.toBeInTheDocument()
 		await user.type(form.getByLabelText("金額"), "11000")
-		await user.selectOptions(form.getByLabelText("何の売上か"), "401 売上高")
+		await chooseComboboxOption(
+			user,
+			form.getByLabelText("何の売上か"),
+			"401 売上高"
+		)
 		await user.click(form.getByRole("button", { name: "記録する" }))
 		await form.findByText(/売掛金.*売上高/)
 	})
@@ -425,7 +486,8 @@ describe("かんたん入力", () => {
 			within(form).queryByLabelText("何に使ったか")
 		).not.toBeInTheDocument()
 		await user.type(within(form).getByLabelText("金額"), "50000")
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			within(form).getByLabelText("どの口座か"),
 			"104 普通預金"
 		)
@@ -480,7 +542,8 @@ describe("かんたん入力", () => {
 		renderPage()
 		const form = await screen.findByRole("form", { name: "かんたん入力" })
 		await user.click(within(form).getByRole("radio", { name: "収入" }))
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			await within(form).findByLabelText("入金をつなげる"),
 			"INV-0001 山田商店（残り 11,000 円）"
 		)
@@ -488,7 +551,8 @@ describe("かんたん入力", () => {
 		const date = within(form).getByLabelText("日付")
 		await user.clear(date)
 		await user.type(date, "2026-04-10")
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			within(form).getByLabelText("どこに入ったか"),
 			"104 普通預金"
 		)

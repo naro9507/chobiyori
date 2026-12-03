@@ -301,6 +301,22 @@ export function useInboxPendingCount() {
 	})
 }
 
+export function useInboxAllocationPreview(
+	id: number,
+	accountId: number | null,
+	taxCategory: TaxCategory | null,
+	allocationPercent: number | null
+) {
+	const input = { accountId, taxCategory, allocationPercent }
+	return useQuery({
+		queryKey: [...inboxKey, "allocation", id, input],
+		enabled: accountId !== null && allocationPercent !== null,
+		queryFn: () =>
+			callCommand<[number, number]>("preview_inbox_allocation", { id, input }),
+		retry: false,
+	})
+}
+
 export function useConfirmInboxItem() {
 	const onSuccess = useInvalidateInbox()
 	return useMutation({

@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router"
-import { NativeSelect } from "@/components/ui/input"
+import { MasterCombobox } from "@/features/journal/master-combobox"
 import { useJournalMasters } from "@/features/journal/use-master-items"
 import { useTranslations } from "@/i18n/use-translations"
 import { formatAmount } from "@/lib/amount"
@@ -22,60 +22,50 @@ export function DepositTargetSelect({
 	id?: string
 	"aria-describedby"?: string
 	"aria-invalid"?: boolean
+	"aria-required"?: boolean
 }) {
 	const t = useTranslations("deposits")
 	const masters = useJournalMasters()
 	const invoices = targets?.invoices ?? []
 	const months = targets?.planMonths ?? []
+	const items = [
+		...invoices.map((invoice) => {
+			const label = t("invoiceOption", {
+				number: invoice.number ?? "",
+				name: invoice.recipientName,
+				amount: formatAmount(invoice.remaining),
+			})
+			return {
+				id: targetKey({ kind: "invoice", documentId: invoice.documentId }),
+				label: invoice.saleRecorded
+					? label
+					: `${label} ${t("saleNotRecorded")}`,
+				disabled: !invoice.saleRecorded,
+				group: t("invoices"),
+			}
+		}),
+		...months.map((month) => ({
+			id: targetKey({ kind: "plan", planId: month.planId, month: month.month }),
+			label: t("planOption", {
+				partner: masters.partnerLabel(month.partnerId),
+				name: month.name,
+				month: month.month,
+				amount: formatAmount(month.remaining),
+			}),
+			group: t("plans"),
+		})),
+	]
 	return (
 		<>
-			<NativeSelect
-				id={id}
-				value={value}
-				onChange={(e) => onChange(e.target.value)}
+			<MasterCombobox
 				{...rest}
-			>
-				<option value="">{t("noTarget")}</option>
-				{invoices.length > 0 && (
-					<optgroup label={t("invoices")}>
-						{invoices.map((i) => (
-							<option
-								key={i.documentId}
-								value={targetKey({ kind: "invoice", documentId: i.documentId })}
-								disabled={!i.saleRecorded}
-							>
-								{t("invoiceOption", {
-									number: i.number ?? "",
-									name: i.recipientName,
-									amount: formatAmount(i.remaining),
-								})}
-								{i.saleRecorded ? "" : ` ${t("saleNotRecorded")}`}
-							</option>
-						))}
-					</optgroup>
-				)}
-				{months.length > 0 && (
-					<optgroup label={t("plans")}>
-						{months.map((p) => (
-							<option
-								key={`${p.planId}-${p.month}`}
-								value={targetKey({
-									kind: "plan",
-									planId: p.planId,
-									month: p.month,
-								})}
-							>
-								{t("planOption", {
-									partner: masters.partnerLabel(p.partnerId),
-									name: p.name,
-									month: p.month,
-									amount: formatAmount(p.remaining),
-								})}
-							</option>
-						))}
-					</optgroup>
-				)}
-			</NativeSelect>
+				id={id}
+				items={items}
+				value={value || null}
+				onChange={(id) => onChange(id ?? "")}
+				emptyLabel={t("noTarget")}
+				commitOnBlur={false}
+			/>
 			{invoices
 				.filter((i) => !i.saleRecorded)
 				.map((i) => (

@@ -10,17 +10,15 @@ import {
 } from "@/components/ui/card"
 import { useConfirm } from "@/components/ui/confirm-dialog"
 import { Field } from "@/components/ui/field"
-import { Input, LabeledCheckbox, NativeSelect } from "@/components/ui/input"
+import { Input, LabeledCheckbox } from "@/components/ui/input"
 import { useJournalErrorMessage } from "@/features/journal/journal-errors"
 import { MasterCombobox } from "@/features/journal/master-combobox"
 import { useJournalMasters } from "@/features/journal/use-master-items"
-import { displayName } from "@/features/master/master-api"
 import { currentMonth } from "@/features/reports/reports-api"
 import { useTranslations } from "@/i18n/use-translations"
 import { amountForCommand, formatAmount } from "@/lib/amount"
 import { fieldError } from "@/lib/errors"
 import { NotInTauriError } from "@/lib/tauri"
-import { useSettingsStore } from "@/stores/settings-store"
 import {
 	type Candidate,
 	type Recurrence,
@@ -428,7 +426,6 @@ function TemplateForm({
 	onDone: () => void
 }) {
 	const t = useTranslations("recurring")
-	const locale = useSettingsStore((state) => state.locale)
 	const errorMessage = useJournalErrorMessage(fiscalYear)
 	const masters = useJournalMasters({
 		accounts: template
@@ -483,21 +480,17 @@ function TemplateForm({
 		value: string,
 		field: "debitSubAccountId" | "creditSubAccountId"
 	) => {
-		const options = masters.subAccountsOf(accountId)
+		const options = masters.subAccountItemsOf(accountId)
 		if (options.length === 0) return null
 		return (
 			<Field optional label={t(field)} error={errorFor(field)}>
-				<NativeSelect
-					value={value}
-					onChange={(e) => setForm({ [field]: e.target.value })}
-				>
-					<option value="">{t("none")}</option>
-					{options.map((s) => (
-						<option key={s.id} value={s.id}>
-							{s.code} {displayName(s, locale)}
-						</option>
-					))}
-				</NativeSelect>
+				<MasterCombobox
+					items={options}
+					value={Number(value) || null}
+					onChange={(id) => setForm({ [field]: String(id ?? "") })}
+					emptyLabel={t("none")}
+					commitOnBlur={false}
+				/>
 			</Field>
 		)
 	}
@@ -624,6 +617,7 @@ function TemplateForm({
 						<Field optional label={t("partner")} error={errorFor("partnerId")}>
 							<MasterCombobox
 								items={masters.partnerItems}
+								emptyLabel={t("none")}
 								value={form.partnerId}
 								onChange={(partnerId) => setForm({ partnerId })}
 							/>
@@ -673,15 +667,17 @@ function TemplateForm({
 
 					<div className="grid gap-4 sm:grid-cols-3">
 						<Field label={t("recurrence")}>
-							<NativeSelect
+							<MasterCombobox
+								items={[
+									{ id: "monthly", label: t("recurrence_monthly") },
+									{ id: "none", label: t("recurrence_none") },
+								]}
 								value={form.recurrence}
-								onChange={(e) =>
-									setForm({ recurrence: e.target.value as Recurrence })
-								}
-							>
-								<option value="monthly">{t("recurrence_monthly")}</option>
-								<option value="none">{t("recurrence_none")}</option>
-							</NativeSelect>
+								onChange={(recurrence) => {
+									if (recurrence) setForm({ recurrence })
+								}}
+								commitOnBlur={false}
+							/>
 						</Field>
 						{form.recurrence === "monthly" && (
 							<>

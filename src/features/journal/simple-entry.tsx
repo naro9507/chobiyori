@@ -5,7 +5,7 @@ import { type FormEvent, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field } from "@/components/ui/field"
-import { Input, LabeledCheckbox, NativeSelect } from "@/components/ui/input"
+import { Input, LabeledCheckbox } from "@/components/ui/input"
 import { RadioCards, RadioCardsItem } from "@/components/ui/radio-cards"
 import { DepositTargetSelect } from "@/features/deposits/deposit-target-select"
 import {
@@ -17,7 +17,6 @@ import {
 import { TermHelp } from "@/features/help/term-help"
 import {
 	type AccountCategory,
-	displayName,
 	purposeKind,
 	useMasterList,
 } from "@/features/master/master-api"
@@ -43,7 +42,8 @@ import {
 	useInvalidateBooks,
 } from "./journal-api"
 import { useJournalErrorMessage } from "./journal-errors"
-import { useJournalMasters } from "./use-master-items"
+import { type ComboboxItem, MasterCombobox } from "./master-combobox"
+import { masterItem, useJournalMasters } from "./use-master-items"
 
 /** 内容の科目の候補を、種類に合う区分から先に並べる。 */
 const categoryOrder: Record<"income" | "expense", AccountCategory[]> = {
@@ -52,6 +52,7 @@ const categoryOrder: Record<"income" | "expense", AccountCategory[]> = {
 }
 
 const personalPayment = "personal"
+const ownerDirections = ["owner_draw", "owner_contribution"] as const
 
 function today() {
 	const now = new Date()
@@ -178,26 +179,34 @@ function SimpleEntryForm({ fiscalYear }: { fiscalYear: number | null }) {
 		rememberSimpleEntry(draftKey, { ...form, ...patch })
 	}
 
-	const activeAccounts = masters.accounts.filter((a) => a.isActive)
-	const paymentAccounts = activeAccounts.filter((a) => a.isPaymentAccount)
-	const [accountQuery, setAccountQuery] = useState("")
-	const accountMatches = new Set(
+	const paymentAccounts = masters.accountItems.filter(
+		(a) => a.record.isPaymentAccount
+	)
+	const order = unpaid
+		? ["revenue" as const]
+		: categoryOrder[form.choice === "income" ? "income" : "expense"]
+	const contentAccounts = order.flatMap((category) =>
 		masters.accountItems
-			.filter((i) =>
-				`${i.label} ${i.search} ${i.code}`
-					.toLocaleLowerCase()
-					.includes(accountQuery.trim().toLocaleLowerCase())
+			.filter(
+				(a) => !a.record.isPaymentAccount && a.record.category === category
 			)
-			.map((i) => i.id)
+			.sort(
+				(a, b) =>
+					Number(b.record.isSystem && b.code === "610") -
+					Number(a.record.isSystem && a.code === "610")
+			)
+			.map((a) => ({ ...a, group: tMaster(`category_${category}`) }))
 	)
-	const contentAccounts = activeAccounts.filter(
-		(a) =>
-			!a.isPaymentAccount &&
-			(form.choice !== "expense" ||
-				accountMatches.has(a.id) ||
-				String(a.id) === form.accountId)
+	const purposeItems: ComboboxItem[] = (activePurposes ?? []).map((item) =>
+		masterItem(item, locale)
 	)
-	const activePartners = masters.partnerItems
+	if (form.purposeId && !purpose) {
+		purposeItems.push({
+			id: Number(form.purposeId),
+			label: t("purposeUnavailable"),
+			disabled: true,
+		})
+	}
 
 	// 経費の科目に按分ルールがあれば、按分の欄を出す（割合はルールのものを初めに入れる）
 	const rulePercent =
@@ -391,36 +400,6 @@ function SimpleEntryForm({ fiscalYear }: { fiscalYear: number | null }) {
 		owner: { account: "", payment: t("ownerPayment") },
 	}
 
-	const accountOptions = () => {
-		if (form.choice === "transfer") {
-			return paymentAccounts.map((a) => (
-				<option key={a.id} value={a.id}>
-					{a.code} {displayName(a, locale)}
-				</option>
-			))
-		}
-		const order = categoryOrder[form.choice === "income" ? "income" : "expense"]
-		return (unpaid ? ["revenue" as const] : order).map((category) => {
-			const inCategory = contentAccounts
-				.filter((a) => a.category === category)
-				.sort(
-					(a, b) =>
-						Number(b.isSystem && b.code === "610") -
-						Number(a.isSystem && a.code === "610")
-				)
-			if (inCategory.length === 0) return null
-			return (
-				<optgroup key={category} label={tMaster(`category_${category}`)}>
-					{inCategory.map((a) => (
-						<option key={a.id} value={a.id}>
-							{a.code} {displayName(a, locale)}
-						</option>
-					))}
-				</optgroup>
-			)
-		})
-	}
-
 	const savedSummary = (transaction: Transaction) => {
 		if (transaction.lines.length === 2) {
 			const [debit, credit] = transaction.lines
@@ -463,25 +442,14 @@ function SimpleEntryForm({ fiscalYear }: { fiscalYear: number | null }) {
 									label={tMaster("purposes")}
 									hint={tMaster("purposeEntry")}
 								>
-									<NativeSelect
+									<MasterCombobox
+										items={purposeItems}
+										value={Number(form.purposeId) || null}
+										onChange={(id) => setForm({ purposeId: String(id ?? "") })}
+										emptyLabel={t("purposeManual")}
 										disabled={saving}
-										value={form.purposeId}
-										onChange={(event) => {
-											setForm({ purposeId: event.target.value })
-										}}
-									>
-										<option value="">{t("purposeManual")}</option>
-										{form.purposeId && !purpose && (
-											<option value={form.purposeId} disabled>
-												{t("purposeUnavailable")}
-											</option>
-										)}
-										{activePurposes?.map((item) => (
-											<option key={item.id} value={item.id}>
-												{item.code} {displayName(item, locale)}
-											</option>
-										))}
-									</NativeSelect>
+										commitOnBlur={false}
+									/>
 								</Field>
 							)}
 						{purpose && (
@@ -611,19 +579,14 @@ function SimpleEntryForm({ fiscalYear }: { fiscalYear: number | null }) {
 									label={t("ownerDirection")}
 									className="lg:col-span-3"
 								>
-									<NativeSelect
+									<MasterCombobox
+										items={ownerDirections.map((id) => ({ id, label: t(id) }))}
 										value={form.ownerKind}
-										onChange={(e) =>
-											setForm({
-												ownerKind: e.target.value as Form["ownerKind"],
-											})
-										}
-									>
-										<option value="owner_draw">{t("owner_draw")}</option>
-										<option value="owner_contribution">
-											{t("owner_contribution")}
-										</option>
-									</NativeSelect>
+										onChange={(ownerKind) => {
+											if (ownerKind) setForm({ ownerKind })
+										}}
+										commitOnBlur={false}
+									/>
 								</Field>
 							)}
 							<Field required label={t("date")} error={errorFor("date")}>
@@ -649,22 +612,6 @@ function SimpleEntryForm({ fiscalYear }: { fiscalYear: number | null }) {
 									className="num text-right"
 								/>
 							</Field>
-							{!form.purposeId && form.choice === "expense" && (
-								<Field
-									label={t("findExpense")}
-									hint={
-										accountQuery.trim() && accountMatches.size === 0
-											? t("noCandidates")
-											: undefined
-									}
-								>
-									<Input
-										type="search"
-										value={accountQuery}
-										onChange={(e) => setAccountQuery(e.target.value)}
-									/>
-								</Field>
-							)}
 							{!form.purposeId && form.choice !== "owner" && !linked && (
 								<Field
 									required
@@ -672,15 +619,22 @@ function SimpleEntryForm({ fiscalYear }: { fiscalYear: number | null }) {
 									label={
 										unpaid ? t("unpaidAccount") : labels[form.choice].account
 									}
+									hint={
+										form.choice === "expense" ? t("findExpense") : undefined
+									}
 									error={errorFor("accountId")}
 								>
-									<NativeSelect
-										value={form.accountId}
-										onChange={(e) => onAccountChange(e.target.value)}
-									>
-										<option value="">{t("choose")}</option>
-										{accountOptions()}
-									</NativeSelect>
+									<MasterCombobox
+										items={
+											form.choice === "transfer"
+												? paymentAccounts
+												: contentAccounts
+										}
+										value={Number(form.accountId) || null}
+										onChange={(id) => onAccountChange(String(id ?? ""))}
+										emptyLabel={t("choose")}
+										commitOnBlur={false}
+									/>
 								</Field>
 							)}
 							{!form.purposeId && !unpaid && (
@@ -690,24 +644,21 @@ function SimpleEntryForm({ fiscalYear }: { fiscalYear: number | null }) {
 									hint={personal ? t("personalPaymentHint") : undefined}
 									error={errorFor("paymentAccountId")}
 								>
-									<NativeSelect
-										value={form.paymentAccountId}
-										onChange={(e) =>
-											setForm({ paymentAccountId: e.target.value })
-										}
-									>
-										<option value="">{t("choose")}</option>
-										{form.choice === "expense" && (
-											<option value={personalPayment}>
-												{t("personalPayment")}
-											</option>
-										)}
-										{paymentAccounts.map((a) => (
-											<option key={a.id} value={a.id}>
-												{a.code} {displayName(a, locale)}
-											</option>
-										))}
-									</NativeSelect>
+									<MasterCombobox
+										items={[
+											...(form.choice === "expense"
+												? [{ id: personalPayment, label: t("personalPayment") }]
+												: []),
+											...paymentAccounts.map((a) => ({
+												...a,
+												id: String(a.id),
+											})),
+										]}
+										value={form.paymentAccountId || null}
+										onChange={(id) => setForm({ paymentAccountId: id ?? "" })}
+										emptyLabel={t("choose")}
+										commitOnBlur={false}
+									/>
 								</Field>
 							)}
 							{!form.purposeId && !linked && (
@@ -716,17 +667,13 @@ function SimpleEntryForm({ fiscalYear }: { fiscalYear: number | null }) {
 									label={t("partner")}
 									error={errorFor("partnerId")}
 								>
-									<NativeSelect
-										value={form.partnerId}
-										onChange={(e) => setForm({ partnerId: e.target.value })}
-									>
-										<option value="">{t("none")}</option>
-										{activePartners.map((p) => (
-											<option key={p.id} value={p.id}>
-												{p.code} {p.label}
-											</option>
-										))}
-									</NativeSelect>
+									<MasterCombobox
+										items={masters.partnerItems}
+										value={Number(form.partnerId) || null}
+										onChange={(id) => setForm({ partnerId: String(id ?? "") })}
+										emptyLabel={t("none")}
+										commitOnBlur={false}
+									/>
 								</Field>
 							)}
 							{!form.purposeId && (

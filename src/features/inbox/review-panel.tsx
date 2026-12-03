@@ -44,6 +44,7 @@ import {
 	useConfirmInboxItem,
 	useConfirmInboxItems,
 	useInbox,
+	useInboxAllocationPreview,
 	useLinkInboxItem,
 	useReceipts,
 	useSetInboxIgnored,
@@ -376,6 +377,21 @@ function ConfirmForm({
 	const [percent, setPercent] = useState(
 		s?.allocationPercent == null ? "" : String(s.allocationPercent)
 	)
+	const percentText = percent.trim()
+	const allocationPercent =
+		item.spend > 0 && percentText !== "" ? Number(percentText) : null
+	const invalidPercent =
+		allocationPercent !== null &&
+		(!/^\d+$/.test(percentText) || allocationPercent > 100)
+	const allocationPreview = useInboxAllocationPreview(
+		item.id,
+		accountId,
+		recordsTax ? taxCategory : null,
+		invalidPercent ? null : allocationPercent
+	)
+	const allocationReady =
+		allocationPercent === null ||
+		(allocationPreview.isSuccess && !allocationPreview.isFetching)
 	const [saveRule, setSaveRule] = useState(
 		item.suggestion === null && item.merchant !== ""
 	)
@@ -417,12 +433,11 @@ function ConfirmForm({
 	})()
 
 	const pickAccount = (id: number | null) => {
+		if (id === accountId) return
 		setAccountId(id)
 		setSubAccountId(null)
-		if (percent === "") {
-			const rule = masters.allocationPercentOf(id)
-			if (rule !== null && item.spend > 0) setPercent(String(rule))
-		}
+		const rule = item.spend > 0 ? masters.allocationPercentOf(id) : null
+		setPercent(rule === null ? "" : String(rule))
 	}
 	// ルールも前回の仕訳もないときは、レシートから推した科目を入れておく（確定前に直せる）。
 	// レシートの一覧は後から届くことがあるので、届いた時に 1 度だけ入れる
@@ -462,15 +477,14 @@ function ConfirmForm({
 			)
 			return
 		}
-		if (accountId === null) return
+		if (accountId === null || !allocationReady) return
 		const input: ConfirmInput = {
 			accountId,
 			subAccountId,
 			partnerId,
 			taxCategory: recordsTax ? taxCategory : null,
 			memo,
-			allocationPercent:
-				item.spend > 0 && percent !== "" ? Number(percent) : null,
+			allocationPercent,
 			date: null,
 			saveRule,
 		}
@@ -664,20 +678,49 @@ function ConfirmForm({
 						</Field>
 					)}
 					{item.spend > 0 && (
-						<Field
-							label={t("allocation")}
-							hint={t("allocationHint")}
-							error={inputError("allocationPercent")}
-							optional
-						>
-							<Input
-								inputMode="numeric"
-								value={percent}
-								onChange={(e) =>
-									setPercent(e.target.value.replace(/[^0-9]/g, ""))
+						<div className="flex flex-col gap-1.5">
+							<Field
+								label={t("allocation")}
+								hint={t("allocationHint")}
+								error={
+									invalidPercent
+										? t("allocationRange")
+										: inputError("allocationPercent")
 								}
-							/>
-						</Field>
+								optional
+							>
+								<Input
+									inputMode="numeric"
+									value={percent}
+									onChange={(e) => setPercent(e.target.value.normalize("NFKC"))}
+								/>
+							</Field>
+							{accountId !== null &&
+								allocationPercent !== null &&
+								!invalidPercent && (
+									<p role="status" className="text-sm">
+										{allocationPreview.isFetching
+											? t("allocationPreviewPending")
+											: allocationPreview.data && allocationPreview.isSuccess
+												? t("allocationPreview", {
+														business: formatAmount(allocationPreview.data[0]),
+														private: formatAmount(allocationPreview.data[1]),
+													})
+												: t("allocationPreviewError")}
+									</p>
+								)}
+							{allocationPreview.isError && (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									className="w-fit"
+									onClick={() => void allocationPreview.refetch()}
+								>
+									{t("retryAllocationPreview")}
+								</Button>
+							)}
+						</div>
 					)}
 					<Field label={t("memo")} error={inputError("memo")} optional>
 						<Input value={memo} onChange={(e) => setMemo(e.target.value)} />
@@ -703,7 +746,8 @@ function ConfirmForm({
 				<Button
 					type="submit"
 					disabled={
-						(accountId === null && depositKey === "") || confirm.isPending
+						(depositKey === "" && (accountId === null || !allocationReady)) ||
+						confirm.isPending
 					}
 				>
 					{t("confirm")}

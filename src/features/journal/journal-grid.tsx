@@ -504,6 +504,7 @@ export function GridEditor({
 					<MasterCombobox
 						aria-label={label(t("partner"))}
 						items={masters.partnerItems}
+						emptyLabel={t("none")}
 						value={form.partnerId}
 						onChange={(partnerId) => setForm({ partnerId })}
 						aria-invalid={

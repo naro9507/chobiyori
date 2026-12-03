@@ -10,6 +10,7 @@ import { useYearStore } from "@/features/setup/fiscal-years"
 import { defaultFeatures } from "@/features/setup/setup"
 import { useEntryIntent } from "@/stores/entry-intent-store"
 import { useSettingsStore } from "@/stores/settings-store"
+import { chooseComboboxOption } from "@/test/choose-combobox-option"
 
 // Rust 側のコマンドの返し方。各テストの mockImplementation で決める
 const ipc = vi.fn()
@@ -134,8 +135,12 @@ describe("v1 の操作導線", () => {
 		await user.type(search, "現金で文房具")
 		await user.click(screen.getByRole("button", { name: "この形で入力" }))
 		const form = await screen.findByRole("form", { name: "かんたん入力" })
-		expect(within(form).getByLabelText("何に使ったか")).toHaveValue("2")
-		expect(within(form).getByLabelText("どこから払ったか")).toHaveValue("1")
+		expect(within(form).getByLabelText("何に使ったか")).toHaveValue(
+			"610 消耗品費"
+		)
+		expect(within(form).getByLabelText("どこから払ったか")).toHaveValue(
+			"101 現金"
+		)
 	})
 	it("レシートの記事から取り込み操作を開き、矢印で元の記事に戻れる", async () => {
 		const user = userEvent.setup()
@@ -333,8 +338,12 @@ it("登録した摘要で科目を確認し、日付・金額を入力して記�
 	const user = userEvent.setup()
 	renderApp("/transactions")
 	const form = await screen.findByRole("form", { name: "かんたん入力" })
-	await within(form).findByRole("option", { name: "P1 文房具" })
-	await user.selectOptions(within(form).getByLabelText("摘要"), "10")
+	await chooseComboboxOption(
+		user,
+		await within(form).findByLabelText("摘要"),
+		"P1 文房具",
+		"文房"
+	)
 	expect(within(form).getByText(/消耗品費.*現金/)).toBeInTheDocument()
 	const date = within(form).getByLabelText("日付", { exact: false })
 	await user.clear(date)
@@ -393,8 +402,10 @@ it("学校の入力例は学校の科目を引き継ぎ、使わない定期売�
 	const card = title.closest('[data-slot="card"]') as HTMLElement
 	await user.click(within(card).getByRole("button", { name: "この形で入力" }))
 	const form = await screen.findByRole("form", { name: "かんたん入力" })
-	expect(within(form).getByLabelText("何に使ったか")).toHaveValue("11")
-	expect(within(form).getByLabelText("どこから払ったか")).toHaveValue("1")
+	expect(within(form).getByLabelText("何に使ったか")).toHaveValue("620 教材費")
+	expect(within(form).getByLabelText("どこから払ったか")).toHaveValue(
+		"101 現金"
+	)
 })
 
 it("無効な科目を使う入力例は読めるが、入力には渡さない", async () => {

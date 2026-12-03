@@ -138,6 +138,38 @@ const handlers: Record<string, CommandHandler> = {
 		currentBook().inbox.filter(
 			(i) => !args.status || i.status === (args.status as InboxStatus)
 		),
+	preview_inbox_allocation: (args) => {
+		const book = currentBook()
+		const item = book.inbox.find((i) => i.id === Number(args.id))
+		if (!item) fail({ code: "notFound" })
+		const input = args.input as Pick<
+			ConfirmInput,
+			"accountId" | "taxCategory" | "allocationPercent"
+		>
+		const percent = input.allocationPercent
+		if (item.spend <= 0 || percent === null || percent < 0 || percent > 100) {
+			fail({ code: "outOfRange", field: "allocationPercent" })
+		}
+		const receipt = book.receipts.find((r) => r.id === item.receiptId)
+		const total = item.spend + (receipt?.points ?? 0)
+		const splitRates =
+			input.taxCategory === null ||
+			input.taxCategory === "taxable_purchase_8" ||
+			input.taxCategory === "taxable_purchase_10"
+		const reduced = splitRates
+			? Math.min(receipt?.reducedAmount ?? 0, total)
+			: 0
+		const ruleId = book.accounts.find(
+			(a) => a.id === input.accountId
+		)?.defaultAllocationRuleId
+		const rounding =
+			book.allocationRules.find((rule) => rule.id === ruleId)?.rounding ??
+			"floor"
+		const business =
+			Math[rounding]((reduced * percent) / 100) +
+			Math[rounding](((total - reduced) * percent) / 100)
+		return [business, total - business]
+	},
 	confirm_inbox_item: (args) => {
 		confirmItem(Number(args.id), args.input as ConfirmInput)
 		return {}
@@ -195,6 +227,8 @@ const handlers: Record<string, CommandHandler> = {
 			total: fields.total,
 			merchant: fields.merchant,
 		})
+		receipt.points = fields.points ?? 0
+		receipt.reducedAmount = fields.reducedAmount
 		receipt.checks = []
 		const item = currentBook().inbox.find((i) => i.receiptId === receipt.id)
 		if (item) {
