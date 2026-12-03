@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field } from "@/components/ui/field"
 import { HelpTip } from "@/components/ui/help-tip"
-import { Input, LabeledCheckbox, NativeSelect } from "@/components/ui/input"
+import { Input, LabeledCheckbox } from "@/components/ui/input"
 import { TermHelp } from "@/features/help/term-help"
 import { type TaxCategory, taxCategories } from "@/features/master/master-api"
 import { useTranslations } from "@/i18n/use-translations"
@@ -20,6 +20,8 @@ import {
 import { useJournalErrorMessage } from "./journal-errors"
 import { MasterCombobox } from "./master-combobox"
 import { keepOf, useJournalMasters } from "./use-master-items"
+
+const sides = ["debit", "credit"] as const
 
 type LineForm = {
 	key: number
@@ -240,23 +242,23 @@ export function CompoundEntry({
 										lineFieldError(save.error, index, field) !== undefined ||
 										undefined
 									const message = lineError(index)
+									const subAccounts = masters.subAccountItemsOf(line.accountId)
 									return (
 										<tr
 											key={line.key}
 											className="border-b align-top last:border-b-0"
 										>
 											<td className="px-2 py-1.5">
-												<NativeSelect
+												<MasterCombobox
 													aria-label={t("lineField", { n, field: t("side") })}
+													items={sides.map((id) => ({ id, label: t(id) }))}
 													value={line.side}
-													onChange={(e) =>
-														setLine(line.key, { side: e.target.value as Side })
-													}
+													onChange={(side) => {
+														if (side) setLine(line.key, { side })
+													}}
 													className="h-9 min-w-24"
-												>
-													<option value="debit">{t("debit")}</option>
-													<option value="credit">{t("credit")}</option>
-												</NativeSelect>
+													commitOnBlur={false}
+												/>
 											</td>
 											<td className="min-w-48 px-2 py-1.5">
 												<MasterCombobox
@@ -272,30 +274,24 @@ export function CompoundEntry({
 													aria-invalid={invalid("accountId")}
 													className="h-9"
 												/>
-												{masters.subAccountsOf(line.accountId).length > 0 && (
-													<NativeSelect
+												{subAccounts.length > 0 && (
+													<MasterCombobox
 														aria-label={t("lineField", {
 															n,
 															field: t("subAccount"),
 														})}
-														value={line.subAccountId}
-														onChange={(e) =>
+														items={subAccounts}
+														value={Number(line.subAccountId) || null}
+														onChange={(id) =>
 															setLine(line.key, {
-																subAccountId: e.target.value,
+																subAccountId: String(id ?? ""),
 															})
 														}
+														emptyLabel={t("noSubAccount")}
 														aria-invalid={invalid("subAccountId")}
 														className="mt-1.5 h-9"
-													>
-														<option value="">{t("noSubAccount")}</option>
-														{masters
-															.subAccountsOf(line.accountId)
-															.map((sub) => (
-																<option key={sub.id} value={sub.id}>
-																	{sub.code} {masters.subAccountLabel(sub.id)}
-																</option>
-															))}
-													</NativeSelect>
+														commitOnBlur={false}
+													/>
 												)}
 												{message && (
 													<p
@@ -320,26 +316,23 @@ export function CompoundEntry({
 											</td>
 											{recordsTax && (
 												<td className="min-w-40 px-2 py-1.5">
-													<NativeSelect
+													<MasterCombobox
 														aria-label={t("lineField", {
 															n,
 															field: t("taxCategory"),
 														})}
-														value={line.taxCategory}
-														onChange={(e) =>
-															setLine(line.key, {
-																taxCategory: e.target.value as TaxCategory | "",
-															})
+														items={taxCategories.map((id) => ({
+															id,
+															label: tMaster(`tax_${id}`),
+														}))}
+														value={line.taxCategory || null}
+														onChange={(id) =>
+															setLine(line.key, { taxCategory: id ?? "" })
 														}
+														emptyLabel={t("taxDefault")}
 														className="h-9"
-													>
-														<option value="">{t("taxDefault")}</option>
-														{taxCategories.map((c) => (
-															<option key={c} value={c}>
-																{tMaster(`tax_${c}`)}
-															</option>
-														))}
-													</NativeSelect>
+														commitOnBlur={false}
+													/>
 													<LabeledCheckbox
 														className="mt-1.5  text-xs"
 														label={t("qualifiedInvoice")}
@@ -359,6 +352,7 @@ export function CompoundEntry({
 														field: t("partner"),
 													})}
 													items={masters.partnerItems}
+													emptyLabel={t("none")}
 													value={line.partnerId}
 													onChange={(partnerId) =>
 														setLine(line.key, { partnerId })

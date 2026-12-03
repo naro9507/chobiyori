@@ -9,6 +9,7 @@ import type { Account } from "@/features/master/master-api"
 import { useYearStore } from "@/features/setup/fiscal-years"
 import type { Template } from "@/features/templates/templates-api"
 import { useSettingsStore } from "@/stores/settings-store"
+import { chooseComboboxOption } from "@/test/choose-combobox-option"
 
 // Rust 側のコマンドの返し方。各テストの mockImplementation で決める
 const ipc = vi.fn()
@@ -238,8 +239,8 @@ describe("家事按分と税区分", () => {
 		const user = userEvent.setup()
 		renderAt("/transactions")
 		const form = await screen.findByRole("form", { name: "かんたん入力" })
-		await within(form).findByRole("option", { name: "603 水道光熱費" })
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			within(form).getByLabelText("何に使ったか"),
 			"603 水道光熱費"
 		)
@@ -253,7 +254,8 @@ describe("家事按分と税区分", () => {
 		await user.clear(percent)
 		await user.type(percent, "70")
 		await user.type(within(form).getByLabelText("金額"), "10000")
-		await user.selectOptions(
+		await chooseComboboxOption(
+			user,
 			within(form).getByLabelText("どこから払ったか"),
 			"104 普通預金"
 		)
@@ -279,7 +281,7 @@ describe("家事按分と税区分", () => {
 		await user.click(await screen.findByRole("tab", { name: "複合仕訳" }))
 		const form = await screen.findByRole("form", { name: "複合仕訳を入力" })
 		const tax = await within(form).findByLabelText("1 行目の税区分")
-		await user.selectOptions(tax, "課税仕入 軽減 8%")
+		await chooseComboboxOption(user, tax, "課税仕入 軽減 8%")
 		await user.click(within(form).getAllByLabelText("インボイスあり")[0])
 		await user.type(within(form).getByLabelText("1 行目の科目"), "610")
 		await user.keyboard("{Enter}")
