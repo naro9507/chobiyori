@@ -228,6 +228,8 @@ pub fn receive(
         return Err(conflict());
     }
     if remote == local {
+        // Both PCs have this revision. Keep it for a later transfer in the opposite direction.
+        remember(&live, local.revision)?;
         return Ok(false);
     }
     if remote.empty
@@ -354,6 +356,31 @@ mod tests {
         assert!(migrate_book(&dest, &source, &disk).unwrap());
         assert_eq!(revision(&source).unwrap(), revision(&dest).unwrap());
         assert!(!migrate_book(&dest, &source, &disk).unwrap());
+    }
+
+    #[test]
+    fn matching_books_establish_a_common_revision_without_overwriting() {
+        let disk = tempfile::tempdir().unwrap();
+        let source = open(&disk, "first");
+        setup::complete(&source, &crate::test_support::input()).unwrap();
+        add(&source, 1200);
+
+        // A second PC already has the same book, copied before either PC used LAN transfer.
+        let copied_path = disk.path().join("copied.db");
+        let copied_key = vault::validate_new("different copy password").unwrap();
+        vault::export_to(&source.conn(), &copied_path, Some(&copied_key)).unwrap();
+        let copied = vault::unlock(&copied_path, copied_key.as_str()).unwrap();
+        let initial = revision(&source).unwrap();
+
+        assert!(!migrate_book(&source, &copied, &disk).unwrap());
+        assert_eq!(revision(&copied).unwrap(), initial);
+        assert!(backup::list(&disk.path().join("backups"))
+            .unwrap()
+            .is_empty());
+
+        add(&copied, 3300);
+        assert!(migrate_book(&copied, &source, &disk).unwrap());
+        assert_eq!(revision(&source).unwrap(), revision(&copied).unwrap());
     }
 
     #[test]
