@@ -108,6 +108,7 @@ pub fn add_statement(
     conn: &Connection,
     format: &ImportFormat,
     file_name: &str,
+    statement_hash: &str,
     rows: &[StatementRow],
 ) -> AppResult<AddResult> {
     let (Some(format_id), Some(account)) = (format.id, format.payment_account_id) else {
@@ -115,6 +116,8 @@ pub fn add_statement(
     };
     let account_key = format!("{account}:{}", format.payment_sub_account_id.unwrap_or(0));
     let keys = statement::row_keys(rows, &account_key, normalize);
+    // 明細全体が同じときは、ファイル名を変えても同じ行として扱う。
+    // 一部だけ重なる別の明細は受信箱に残し、取引が同じか確認してもらう。
     let mut insert = conn.prepare(
         "INSERT OR IGNORE INTO inbox_items
              (source, format_id, file_name, file_row, row_key, payment_account_id, payment_sub_account_id, date, spend, merchant, memo)
@@ -127,11 +130,12 @@ pub fn add_statement(
     let mut added = 0;
     let mut restored = 0;
     for (row, key) in rows.iter().zip(&keys) {
+        let key = format!("{key}|file:{statement_hash}|row:{}", row.row);
         let inserted = insert.execute(params![
             format_id,
             file_name,
             row.row as i64,
-            key,
+            &key,
             account,
             format.payment_sub_account_id,
             row.date,
@@ -225,7 +229,7 @@ const SELECT: &str = "
            i.source = 'statement' AND EXISTS (
                SELECT 1 FROM inbox_items o
                WHERE o.source = 'statement' AND o.id <> i.id AND o.date = i.date
-                 AND o.spend = i.spend AND o.merchant = i.merchant
+                 AND o.spend = i.spend
                  AND o.payment_account_id = i.payment_account_id
                  AND o.payment_sub_account_id IS i.payment_sub_account_id)
     FROM inbox_items i";
@@ -693,6 +697,10 @@ pub fn confirm_many(
                 result.skipped += 1;
                 continue;
             };
+            if item.similar_statement {
+                result.skipped += 1;
+                continue;
+            }
             let chosen = match (input, &item.suggestion) {
                 (Some(input), _) => Some(input.clone()),
                 (None, Some(s)) if s.result.ignore => {
@@ -810,6 +818,7 @@ pub(crate) mod tests {
                 &conn,
                 &format,
                 "10月.csv",
+                "10月.csv",
                 &[
                     row("2026-10-05", -8_000, "ﾌﾘｺﾐ ﾔﾏﾀﾞ ﾀﾛｳ"),
                     row("2026-10-06", 1_000, "店"),
@@ -867,47 +876,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn overlapping_statements_do_not_double() {
+    fn repeated_statements_are_deduped_and_uncertain_matches_require_review() {
         let db = set_up_db();
         let conn = db.conn();
         let format = card_format(&conn);
-        let first = [
-            row("2026-10-01", 500, "カフェ"),
-            row("2026-10-01", 500, "カフェ"),
-            row("2026-10-02", 800, "書店"),
-        ];
-        assert_eq!(
-            add_statement(&conn, &format, "10月.csv", &first).unwrap(),
-            AddResult {
-                restored: 0,
-                added: 3,
-                duplicates: 0
-            }
-        );
-        let second = [
-            row("2026-10-01", 500, "ｶﾌｪ"),
-            row("2026-10-01", 500, "カフェ"),
-            row("2026-10-02", 800, "書店"),
-            row("2026-10-03", 100, "店"),
-        ];
-        assert_eq!(
-            add_statement(&conn, &format, "10-11月.csv", &second).unwrap(),
-            AddResult {
-                restored: 0,
-                added: 1,
-                duplicates: 3
-            }
-        );
+        let mut first = row("2026-10-01", 500, "カフェ");
+        first.memo = "取引100".into();
+        let mut second = row("2026-10-01", 500, "ｶﾌｪ");
+        second.memo = "取引101".into();
+
+        for (name, line) in [("10月.csv", &first), ("11月.csv", &second)] {
+            let rows = std::slice::from_ref(line);
+            assert_eq!(
+                add_statement(&conn, &format, name, name, rows)
+                    .unwrap()
+                    .added,
+                1
+            );
+            let again = add_statement(&conn, &format, "別の名前.csv", name, rows).unwrap();
+            assert_eq!((again.added, again.duplicates), (0, 1));
+        }
         let items = list(&conn, None).unwrap();
-        assert_eq!(items.len(), 4);
-        assert_eq!(
-            items.iter().filter(|item| item.similar_statement).count(),
-            2
-        );
-        assert!(items
-            .iter()
-            .all(|item| item.similar_statement == (item.merchant == "カフェ")));
-        assert_eq!(pending_count(&conn).unwrap(), 4);
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item.similar_statement));
+        let supplies = account(&conn, "610");
+        drop(conn);
+
+        let ids: Vec<_> = items.iter().map(|item| item.id).collect();
+        let bulk = confirm_many(&db, &ids, Some(&input(supplies))).unwrap();
+        assert_eq!((bulk.posted, bulk.skipped), (0, 2));
+        for id in ids {
+            confirm(&db, id, &input(supplies)).unwrap();
+        }
+        assert_eq!(pending_count(&db.conn()).unwrap(), 0);
     }
 
     #[test]
@@ -921,7 +922,7 @@ pub(crate) mod tests {
         let (format, ids, supplies) = {
             let conn = db.conn();
             let format = card_format(&conn);
-            add_statement(&conn, &format, "first.csv", &rows).unwrap();
+            add_statement(&conn, &format, "first.csv", "same digest", &rows).unwrap();
             let ids: Vec<_> = list(&conn, None)
                 .unwrap()
                 .into_iter()
@@ -932,7 +933,7 @@ pub(crate) mod tests {
         };
         let posted = confirm(&db, ids[1], &input(supplies)).unwrap();
         let conn = db.conn();
-        let result = add_statement(&conn, &format, "second.csv", &rows).unwrap();
+        let result = add_statement(&conn, &format, "second.csv", "same digest", &rows).unwrap();
         assert_eq!(
             result,
             AddResult {
@@ -961,6 +962,7 @@ pub(crate) mod tests {
         add_statement(
             &db.conn(),
             &format,
+            "a.csv",
             "a.csv",
             &[
                 row("2026-10-01", 1080, "文具店"),
@@ -1015,6 +1017,7 @@ pub(crate) mod tests {
         add_statement(
             &db.conn(),
             &format,
+            "a.csv",
             "a.csv",
             &[
                 row("2026-10-01", 9_000, "ケータイ会社"),
@@ -1094,6 +1097,7 @@ pub(crate) mod tests {
             &db.conn(),
             &format,
             "a.csv",
+            "a.csv",
             &[
                 row("2026-10-01", 500, "文具店"),
                 row("2026-10-02", 3_000, "スーパー"),
@@ -1165,6 +1169,7 @@ pub(crate) mod tests {
         add_statement(
             &db.conn(),
             &format,
+            "a.csv",
             "a.csv",
             &[
                 row("2026-10-01", 1080, "文具店"),
@@ -1361,6 +1366,7 @@ pub(crate) mod tests {
             add_statement(
                 &conn,
                 &format,
+                "card.csv",
                 "card.csv",
                 &[row("2026-03-07", 3240, "ﾃｽﾄｼｮｳﾃﾝ")],
             )

@@ -205,8 +205,9 @@ export function ReviewPanel({ receiptId }: { receiptId?: number }) {
 								variant="outline"
 								// 選んだ中に候補のあるものがなければ、確定するものがない
 								disabled={
-									!selectedRows.some((item) => item.suggestion !== null) ||
-									changing
+									!selectedRows.some(
+										(item) => item.suggestion !== null && !item.similarStatement
+									) || changing
 								}
 								onClick={() =>
 									bulk.mutate(
@@ -373,7 +374,7 @@ function ConfirmForm({
 	const [taxCategory, setTaxCategory] = useState<TaxCategory | null>(
 		s?.taxCategory ?? null
 	)
-	const [memo, setMemo] = useState(s?.memo || item.merchant)
+	const [memo, setMemo] = useState(s?.memo || item.memo || item.merchant)
 	const [percent, setPercent] = useState(
 		s?.allocationPercent == null ? "" : String(s.allocationPercent)
 	)
@@ -549,6 +550,11 @@ function ConfirmForm({
 						{t("fixReading")}
 					</Button>
 				</>
+			)}
+			{item.similarStatement && (
+				<p role="alert" className="text-sm text-warning">
+					{t("similarStatement")}
+				</p>
 			)}
 			<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
 				<dt className="text-muted-foreground">{t("date")}</dt>

@@ -785,6 +785,7 @@
 		"rowNote": "{row} 行目",
 		"problem_unreadableDate": "日付が読めません",
 		"problem_unreadableAmount": "金額が読めません",
+		"problem_bothWithdrawalAndDeposit": "同じ行に出金と入金の両方に金額があります",
 		"problem_zeroAmount": "金額が 0 です",
 		"problem_blank": "空の行です",
 		"editorTitle": "取込テンプレートの設定",
@@ -910,13 +911,14 @@
 		"ignoredRowsTitle": "取込から除いた行が {count} 件あります。",
 		"otherIgnoredRows": "ほか {count} 行",
 		"sourceRow": "{file} の {row} 行目",
-		"similarStatement": "同じ日付・金額・店名の明細あり",
+		"similarStatement": "同じ日付・金額の明細があります。元の明細と照合し、別の取引なら1件ずつ確定してください。",
 		"formatAdvanced": "読み取り形式を調整する（文字コード・列の割り当てなど）",
 		"accountCandidates": "科目の候補",
 		"candidate_suggestion": "ルール・前回",
 		"candidate_guess": "レシートから推測"
 	},
 	"attachments": {
+		"removeWarning": "「{name}」を取引から外します。他で使われていない場合、帳簿内のファイルも削除されます。",
 		"title": "証憑: {name}",
 		"attach": "ファイルを付ける",
 		"close": "閉じる",
@@ -1305,6 +1307,7 @@
 		"current": "このPCの帳簿はすでに同じ内容です。"
 	},
 	"backup": {
+		"autoFailed": "前回の自動バックアップに失敗しました。保存先を確認し、バックアップを作り直してください。",
 		"title": "バックアップと復元",
 		"description": "帳簿全体（レシートなどの画像も含む）を、帳簿と同じパスワードで鍵をかけた 1 つのファイルに保存します。アプリを閉じるとき、変更があれば自動で作り、新しい 7 回分を残します。帳簿は PC の外には送りません。",
 		"restorePasswordNote": "復元には、バックアップを作ったときの帳簿のパスワードが必要です。",
@@ -1657,6 +1660,7 @@
 		"section_return": "申告書",
 		"section_returnHint": "作成コーナーで決算書を入れると、申告書の事業所得の欄に自動で入ります。合っているか確かめてください。",
 		"notInApp": "所得控除（社会保険料・生命保険料・医療費・扶養など）、給与などのほかの所得、税額は、このアプリでは計算しません。作成コーナーで入れてください。",
+		"taxReviewLines": "課税期間に、科目の既定の税区分があるのに対象外として扱われる仕訳が {count} 行あります。元の取引と税区分を確認するまで、表示額は集計の目安として使ってください。",
 		"consumptionNotTaxable": "この年度は消費税の申告が要りません（免税事業者）。インボイスに登録したら、設定の「インボイスの登録」に登録番号と登録日を入れてください。",
 		"consumptionIntro": "記録した税区分から、税率ごとの売上と納める消費税の額を出しました。",
 		"midYearNote": "年の途中でインボイスに登録したので、{date} からの取引だけで計算しています。",
@@ -1743,6 +1747,7 @@
 		"method_standard": "本則課税",
 		"wasExempt": "この年度のインボイス登録前は免税事業者だった",
 		"midYearHint": "登録を機に課税事業者になった年度は登録日から、すでに課税事業者だった年度は 1 月 1 日から集計します。",
+		"registrationReclassified": "登録を保存し、課税期間に加わった既存の仕訳明細 {count} 行に科目の既定の税区分を付けました。申告の前に税率と区分を確認してください。",
 		"registrationSaved": "設定を保存しました。",
 		"saveRegistration": "保存する",
 		"reminderTitle": "申告期限のリマインダー",

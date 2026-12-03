@@ -35,6 +35,8 @@ pub struct InvoiceRegistration {
     pub simplified_category: Option<i64>,
     /// 登録番号のチェックディジットが合うか（形が違えば `None`）
     pub check_digit_ok: Option<bool>,
+    /// 課税期間が広がり、税区分を付け直した行の数。
+    pub updated_lines: usize,
 }
 
 pub fn registration(conn: &Connection) -> AppResult<InvoiceRegistration> {
@@ -53,6 +55,7 @@ pub fn registration(conn: &Connection) -> AppResult<InvoiceRegistration> {
         registration_no,
         registered_on,
         simplified_category,
+        updated_lines: 0,
     })
 }
 
@@ -100,6 +103,7 @@ pub fn save_registration(
     db.transaction(|tx| {
         transactions::ensure_year_open(tx, input.fiscal_year)?;
         let previous_date = registered_on(tx)?;
+        let years = setup::fiscal_years(tx)?;
         let changed = tx.execute(
             "UPDATE business_profile
              SET invoice_registration_no = ?1, invoice_registered_on = ?2,
@@ -131,15 +135,76 @@ pub fn save_registration(
                 params![input.tax_status, registration_year],
             )?;
         }
+        let mut updated_lines = 0;
+        for year in years.iter().filter(|year| !year.closed) {
+            let after = taxable_from(tx, year.year)?;
+            updated_lines += assign_tax_defaults(
+                tx, year.year, year.taxable_from.as_deref(), after.as_deref(),
+            )?;
+        }
         audit::event(
             tx,
             "invoice_registration",
             "save",
             Some(input.fiscal_year),
-            Some(serde_json::json!({ "registeredOn": date, "taxStatus": input.tax_status })),
+            Some(serde_json::json!({ "registeredOn": date, "taxStatus": input.tax_status, "updatedLines": updated_lines })),
         )?;
-        registration(tx)
+        Ok(InvoiceRegistration { updated_lines, ..registration(tx)? })
     })
+}
+
+/// 課税期間が広がったとき、従来免税だった期間の行に科目の既定を付ける。
+fn assign_tax_defaults(
+    tx: &Connection,
+    year: i64,
+    before: Option<&str>,
+    after: Option<&str>,
+) -> AppResult<usize> {
+    let Some(start) = after else {
+        return Ok(0);
+    };
+    if before.is_some_and(|day| day <= start) {
+        return Ok(0);
+    }
+    let end = before;
+    let (_, month, _) = journal::parse_date(&start).ok_or(AppError::new(ErrorCode::Database))?;
+    let locked: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM month_locks WHERE fiscal_year = ?1 AND month >= ?2
+                       AND (?3 IS NULL OR printf('%04d-%02d-01', fiscal_year, month) < ?3))",
+        params![year, month, end],
+        |r| r.get(0),
+    )?;
+    if locked {
+        return Err(AppError::new(ErrorCode::MonthLocked));
+    }
+    let mut stmt = tx.prepare(
+        "SELECT DISTINCT t.id FROM transactions t
+        JOIN journal_lines l ON l.transaction_id = t.id
+        JOIN accounts a ON a.id = l.account_id
+        WHERE t.fiscal_year = ?1 AND t.date >= ?2 AND (?3 IS NULL OR t.date < ?3) AND l.tax_category = 'out_of_scope'
+          AND coalesce(a.default_tax_category, 'out_of_scope') <> 'out_of_scope'",
+    )?;
+    let changed = stmt
+        .query_map(params![year, start, end], |row| row.get(0))?
+        .map(|id| transactions::get(tx, id?))
+        .collect::<AppResult<Vec<_>>>()?;
+    let updated = tx.execute(
+        "UPDATE journal_lines
+         SET tax_category = (SELECT a.default_tax_category FROM accounts a
+                             WHERE a.id = journal_lines.account_id)
+         WHERE tax_category = 'out_of_scope'
+           AND transaction_id IN (SELECT id FROM transactions
+                                  WHERE fiscal_year = ?1 AND date >= ?2 AND (?3 IS NULL OR date < ?3))
+           AND coalesce((SELECT a.default_tax_category FROM accounts a
+                         WHERE a.id = journal_lines.account_id), 'out_of_scope')
+               <> 'out_of_scope'",
+        params![year, start, end],
+    )?;
+    for previous in changed {
+        let current = transactions::get(tx, previous.id)?;
+        audit::transaction(tx, "update", Some(&previous), Some(&current))?;
+    }
+    Ok(updated)
 }
 
 /// 年度の消費税の区分（免税・本則・簡易・2 割特例）を変える。インボイスに登録した年より後は
@@ -162,46 +227,7 @@ pub fn set_tax_status(db: &Database, year: i64, status: TaxStatus) -> AppResult<
             params![status, year],
         )?;
         let after = taxable_from(tx, year)?;
-        let mut updated = 0;
-        if let (None, Some(start)) = (before, after) {
-            let (_, month, _) =
-                journal::parse_date(&start).ok_or(AppError::new(ErrorCode::Database))?;
-            let locked: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM month_locks WHERE fiscal_year = ?1 AND month >= ?2)",
-                params![year, month],
-                |r| r.get(0),
-            )?;
-            if locked {
-                return Err(AppError::new(ErrorCode::MonthLocked));
-            }
-            let mut stmt = tx.prepare(
-                "SELECT DISTINCT t.id FROM transactions t
-                JOIN journal_lines l ON l.transaction_id = t.id
-                JOIN accounts a ON a.id = l.account_id
-                WHERE t.fiscal_year = ?1 AND t.date >= ?2 AND l.tax_category = 'out_of_scope'
-                  AND coalesce(a.default_tax_category, 'out_of_scope') <> 'out_of_scope'",
-            )?;
-            let changed = stmt
-                .query_map(params![year, start], |row| row.get(0))?
-                .map(|id| transactions::get(tx, id?))
-                .collect::<AppResult<Vec<_>>>()?;
-            updated = tx.execute(
-                "UPDATE journal_lines
-                 SET tax_category = (SELECT a.default_tax_category FROM accounts a
-                                     WHERE a.id = journal_lines.account_id)
-                 WHERE tax_category = 'out_of_scope'
-                   AND transaction_id IN (SELECT id FROM transactions
-                                          WHERE fiscal_year = ?1 AND date >= ?2)
-                   AND coalesce((SELECT a.default_tax_category FROM accounts a
-                                 WHERE a.id = journal_lines.account_id), 'out_of_scope')
-                       <> 'out_of_scope'",
-                params![year, start],
-            )?;
-            for previous in changed {
-                let current = transactions::get(tx, previous.id)?;
-                audit::transaction(tx, "update", Some(&previous), Some(&current))?;
-            }
-        }
+        let updated = assign_tax_defaults(tx, year, before.as_deref(), after.as_deref())?;
         audit::event(
             tx,
             "tax_status",
@@ -277,6 +303,8 @@ pub struct ConsumptionReport {
     pub special20_period: bool,
     /// 簡易課税の事業の区分が決まっていない売上がある
     pub needs_category: bool,
+    /// 課税期間中に対象外で記録された、既定の税区分がある仕訳明細。
+    pub tax_review_lines: i64,
     pub tax: ConsumptionTax,
     /// 本則課税で納める額の目安（仕入れの税区分とインボイスの印から）
     pub standard: filing::StandardEstimate,
@@ -422,12 +450,23 @@ pub fn consumption(conn: &Connection, year: i64) -> AppResult<ConsumptionReport>
         })?
         .collect::<Result<_, _>>()?;
     let tax = filing::consumption_tax(year, &sales);
+    let tax_review_lines = conn.query_row(
+        "SELECT count(*) FROM journal_lines l
+         JOIN transactions t ON t.id = l.transaction_id
+         JOIN accounts a ON a.id = l.account_id
+         WHERE t.fiscal_year = ?1 AND t.date >= ?2
+           AND a.default_tax_category IS NOT NULL AND a.default_tax_category <> 'out_of_scope'
+           AND (l.tax_category IS NULL OR l.tax_category = 'out_of_scope')",
+        params![year, start],
+        |row| row.get(0),
+    )?;
 
     Ok(ConsumptionReport {
         fiscal_year: year,
         tax_status,
         special20_period: filing::special20_year(year),
         needs_category,
+        tax_review_lines,
         standard: filing::standard_estimate(tax.national_tax, &purchases),
         tax,
         taxable_from: from,
@@ -997,14 +1036,19 @@ mod tests {
             .taxable_from
             .is_none());
 
+        let after = sale(&db, "2026-10-05", 220_000, TaxCategory::TaxableSales10);
+        assert_eq!(
+            get(&db.conn(), after).unwrap().lines[1].tax_category,
+            Some(TaxCategory::OutOfScope)
+        );
         let reg = register(&db, "2026-10-01", TaxStatus::Special20, Some(5)).unwrap();
+        assert_eq!(reg.updated_lines, 1);
         assert_eq!(reg.registered_on.as_deref(), Some("2026-10-01"));
         assert_eq!(reg.check_digit_ok, Some(true));
         let years = setup::fiscal_years(&db.conn()).unwrap();
         assert_eq!(years[0].tax_status, TaxStatus::Special20);
 
         // 登録日から課税: 10 月の売上は税区分が残り、9 月の売上は対象外
-        let after = sale(&db, "2026-10-05", 220_000, TaxCategory::TaxableSales10);
         let sep = sale(&db, "2026-09-30", 55_000, TaxCategory::TaxableSales10);
         let conn = db.conn();
         let tax_of = |id| get(&conn, id).unwrap().lines[1].tax_category;

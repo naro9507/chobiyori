@@ -11,6 +11,7 @@ export type InvoiceRegistration = {
 	registeredOn: string | null
 	simplifiedCategory: number | null
 	checkDigitOk: boolean | null
+	updatedLines?: number
 }
 
 export type RegistrationInput = {
@@ -61,6 +62,7 @@ export type ConsumptionReport = {
 	taxableFrom: string | null
 	special20Period: boolean
 	needsCategory: boolean
+	taxReviewLines?: number
 	tax: {
 		rates: RateTotal[]
 		base: number

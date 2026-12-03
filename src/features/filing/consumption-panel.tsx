@@ -58,6 +58,14 @@ export function ConsumptionPanel({
 					{t("midYearNote", { date: report.taxableFrom })}
 				</p>
 			)}
+			{Boolean(report.taxReviewLines) && (
+				<p
+					role="alert"
+					className="rounded-md border px-3 py-2 text-sm text-warning"
+				>
+					{t("taxReviewLines", { count: report.taxReviewLines ?? 0 })}
+				</p>
+			)}
 			<SalesTable report={report} />
 			<Methods report={report} />
 			<CornerValues report={report} />

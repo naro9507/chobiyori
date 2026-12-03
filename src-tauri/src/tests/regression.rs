@@ -437,6 +437,7 @@ fn statement_cannot_be_matched_to_another_bank_subaccount() {
             &conn,
             &format,
             "bank-a.csv",
+            "bank digest",
             &[StatementRow {
                 row: 2,
                 date: "2026-04-01".into(),

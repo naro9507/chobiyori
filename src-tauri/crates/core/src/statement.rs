@@ -286,6 +286,7 @@ string_enum! {
         UnreadableDate => "unreadableDate",
         /// 金額が読めない
         UnreadableAmount => "unreadableAmount",
+        BothWithdrawalAndDeposit => "bothWithdrawalAndDeposit",
         /// 金額が 0
         ZeroAmount => "zeroAmount",
         /// 空の行
@@ -361,7 +362,7 @@ pub fn read(table: &[Vec<String>], def: &FormatDefinition) -> Statement {
             }
             continue;
         };
-        // 金額: 1 列なら符号の向きで、2 列なら 出金 − 入金
+        // 2 列なら、取引ごとに出金または入金の片方に金額が入る。
         let value = if amount.is_some() {
             parse_amount(cell(cells, amount)).map(|v| match def.sign {
                 AmountSign::SpendPositive => v,
@@ -378,6 +379,12 @@ pub fn read(table: &[Vec<String>], def: &FormatDefinition) -> Statement {
                 }
             };
             match (read(out), read(back)) {
+                (Some(o), Some(b)) if o != 0 && b != 0 => {
+                    statement
+                        .errors
+                        .push(note(RowProblem::BothWithdrawalAndDeposit));
+                    continue;
+                }
                 (Some(o), Some(b)) if !(out.is_empty() && back.is_empty()) => {
                     Some(o.abs() - b.abs())
                 }
@@ -883,6 +890,27 @@ mod tests {
             s.rows.iter().map(|r| r.spend).collect::<Vec<_>>(),
             [30000, -8000]
         );
+    }
+
+    #[test]
+    fn bank_rows_with_both_amounts_must_be_corrected() {
+        let t = table("取引日,摘要,お引出し,お預入れ\n2026/10/01,店,5000,3000\n2026/10/02,店,1000,1000\n2026/10/03,店,0,500");
+        let def = guess(&t, TextEncoding::Utf8, Delimiter::Comma);
+        let s = read(&t, &def);
+        assert_eq!(
+            s.errors,
+            [
+                RowNote {
+                    row: 2,
+                    problem: RowProblem::BothWithdrawalAndDeposit
+                },
+                RowNote {
+                    row: 3,
+                    problem: RowProblem::BothWithdrawalAndDeposit
+                },
+            ]
+        );
+        assert_eq!(s.rows.iter().map(|r| r.spend).collect::<Vec<_>>(), [-500]);
     }
 
     #[test]

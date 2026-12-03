@@ -234,7 +234,11 @@ export function InvoiceRegistrationCard({
 					)}
 					{save.isSuccess && (
 						<p role="status" className="text-sm">
-							{t("registrationSaved")}
+							{save.data.updatedLines
+								? t("registrationReclassified", {
+										count: save.data.updatedLines,
+									})
+								: t("registrationSaved")}
 						</p>
 					)}
 					<Button

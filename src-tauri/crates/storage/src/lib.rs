@@ -75,7 +75,7 @@ pub struct Database {
     /// 画面・ログには出さない
     key: Mutex<Option<vault::Password>>,
     /// 最後にバックアップしたときの、この接続での変更の数。変わっていなければ終了時に作らない
-    backed_up_changes: Mutex<u64>,
+    backed_up_changes: Mutex<Option<u64>>,
 }
 
 impl std::fmt::Debug for Database {
@@ -113,7 +113,7 @@ impl Database {
             conn: Mutex::new(conn),
             path: Some(path.to_path_buf()),
             key: Mutex::new(key.map(vault::Password::new)),
-            backed_up_changes: Mutex::new(0),
+            backed_up_changes: Mutex::new(Some(0)),
         })
     }
 
@@ -129,7 +129,7 @@ impl Database {
             conn: Mutex::new(conn),
             path: None,
             key: Mutex::new(None),
-            backed_up_changes: Mutex::new(0),
+            backed_up_changes: Mutex::new(Some(0)),
         })
     }
 
@@ -149,7 +149,7 @@ impl Database {
 
     /// 前のバックアップのあとに変更があったか。
     fn changed_since_backup(&self, conn: &Connection) -> bool {
-        conn.total_changes()
+        Some(conn.total_changes())
             != *self
                 .backed_up_changes
                 .lock()
@@ -160,7 +160,14 @@ impl Database {
         *self
             .backed_up_changes
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = conn.total_changes();
+            .unwrap_or_else(|p| p.into_inner()) = Some(conn.total_changes());
+    }
+
+    fn mark_backup_needed(&self) {
+        *self
+            .backed_up_changes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// 接続を借りる。前の処理が途中で落ちていても、SQLite 側は

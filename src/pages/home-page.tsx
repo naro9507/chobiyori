@@ -15,7 +15,10 @@ import { useInboxPendingCount } from "@/features/inbox/inbox-api"
 import { useFiscalYear } from "@/features/journal/journal-api"
 import { AccountBalances } from "@/features/reports/account-balances"
 import { currentMonth } from "@/features/reports/reports-api"
-import { useBookStatus } from "@/features/security/security-api"
+import {
+	useBackupSettings,
+	useBookStatus,
+} from "@/features/security/security-api"
 import { useFiscalYears, useYearStore } from "@/features/setup/fiscal-years"
 import { useFeatures } from "@/features/setup/setup"
 import { useCandidates } from "@/features/templates/templates-api"
@@ -26,6 +29,8 @@ import { useTransactionsTab } from "@/stores/transactions-tab-store"
 export function HomePage() {
 	const features = useFeatures()
 	const t = useTranslations("home")
+	const tBackup = useTranslations("backup")
+	const backupSettings = useBackupSettings()
 	const fiscalYear = useFiscalYear()
 	const month = currentMonth(fiscalYear)
 	const years = useFiscalYears().data
@@ -100,6 +105,17 @@ export function HomePage() {
 						{t("setupRecovery")}
 					</Link>
 				</p>
+			)}
+			{backupSettings.data?.autoFailed && (
+				<div
+					role="alert"
+					className="rounded-md border p-3 text-sm text-destructive"
+				>
+					<p>{tBackup("autoFailed")}</p>
+					<Link to="/data" className="underline">
+						{tBackup("title")}
+					</Link>
+				</div>
 			)}
 			{notCarried && previous !== null && (
 				<Card>

@@ -785,6 +785,7 @@
 		"rowNote": "Row {row}",
 		"problem_unreadableDate": "Date cannot be read",
 		"problem_unreadableAmount": "Amount cannot be read",
+		"problem_bothWithdrawalAndDeposit": "This row contains both a withdrawal and a deposit",
 		"problem_zeroAmount": "Amount is 0",
 		"problem_blank": "Empty row",
 		"editorTitle": "Import template settings",
@@ -910,13 +911,14 @@
 		"ignoredRowsTitle": "Rows excluded from the import: {count}.",
 		"otherIgnoredRows": "{count} more",
 		"sourceRow": "{file}, row {row}",
-		"similarStatement": "Another statement row has the same date, amount, and merchant",
+		"similarStatement": "Another row has the same date and amount. Check both against the source statements before posting either as a separate transaction.",
 		"formatAdvanced": "Adjust file format, encoding and column mapping",
 		"accountCandidates": "Suggested accounts",
 		"candidate_suggestion": "Rule / last time",
 		"candidate_guess": "Guessed from receipt"
 	},
 	"attachments": {
+		"removeWarning": "Remove “{name}” from this transaction? If nothing else uses it, the file will also be deleted from the books.",
 		"title": "Files: {name}",
 		"attach": "Attach files",
 		"close": "Close",
@@ -1305,6 +1307,7 @@
 		"current": "The books on this computer are already identical."
 	},
 	"backup": {
+		"autoFailed": "The last automatic backup failed. Check the backup location and create another backup.",
 		"title": "Backup and restore",
 		"description": "Your whole books (including receipt images) are saved in one file, locked with the same password. When you close the app, a backup is made if anything changed, and the latest 7 are kept. Nothing is sent off this PC.",
 		"restorePasswordNote": "To restore a backup, use the password your books had when it was made.",
@@ -1657,6 +1660,7 @@
 		"section_return": "Tax return",
 		"section_returnHint": "After you enter the statement, the site fills in the business income on the return. Check that it matches.",
 		"notInApp": "Deductions (social insurance, life insurance, medical costs, dependents and so on), other income such as salary, and the tax itself are not calculated in this app. Enter them on the filing site.",
+		"taxReviewLines": "There are {count} out-of-scope journal lines in the taxable period with account tax defaults. Check their tax categories against the source records before transferring amounts.",
 		"consumptionNotTaxable": "No consumption tax return is needed for this year (tax-exempt). After registering for invoices, enter the registration number and date under Settings > Invoice registration.",
 		"consumptionIntro": "Sales by tax rate and estimated consumption tax based on the recorded tax categories.",
 		"midYearNote": "You registered partway through the year, so only transactions from {date} are counted.",
@@ -1743,6 +1747,7 @@
 		"method_standard": "Standard method",
 		"wasExempt": "I was exempt before registering for invoices in this tax year",
 		"midYearHint": "Totals start on the registration date if registration made you taxable, and on January 1 if you were already taxable.",
+		"registrationReclassified": "Registration saved. The account defaults were applied to {count} existing journal lines in the newly taxable period. Review their tax rates and categories before filing.",
 		"registrationSaved": "Settings saved.",
 		"saveRegistration": "Save",
 		"reminderTitle": "Filing deadline reminders",
