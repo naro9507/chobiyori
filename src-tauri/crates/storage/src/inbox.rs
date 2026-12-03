@@ -91,6 +91,7 @@ pub struct InboxItem {
     pub linked: bool,
     /// 取引に、レシートと明細の両方がある（突合できている）
     pub paired: bool,
+    pub pair_mismatch: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -231,7 +232,17 @@ const SELECT: &str = "
                WHERE o.source = 'statement' AND o.id <> i.id AND o.date = i.date
                  AND o.spend = i.spend
                  AND o.payment_account_id = i.payment_account_id
-                 AND o.payment_sub_account_id IS i.payment_sub_account_id)
+                 AND o.payment_sub_account_id IS i.payment_sub_account_id),
+           EXISTS (
+               SELECT 1 FROM inbox_items linked
+               WHERE linked.transaction_id = i.transaction_id
+                 AND NOT EXISTS (
+                     SELECT 1 FROM journal_lines l JOIN transactions t ON t.id = l.transaction_id
+                     WHERE t.id = linked.transaction_id AND l.account_id = linked.payment_account_id
+                       AND l.amount = abs(linked.spend)
+                       AND l.side = CASE WHEN linked.spend > 0 THEN 'credit' ELSE 'debit' END
+                       AND abs(julianday(t.date) - julianday(linked.date)) <= 7
+                       AND (linked.source = 'receipt' OR l.sub_account_id IS linked.payment_sub_account_id)))
     FROM inbox_items i";
 
 fn read_items(
@@ -243,12 +254,15 @@ fn read_items(
     let rows = stmt.query_map(params, |r| {
         let ignored: bool = r.get(10)?;
         let transaction_id: Option<i64> = r.get(11)?;
+        let pair_exists: bool = r.get(16)?;
+        let pair_mismatch = pair_exists && r.get::<_, bool>(18)?;
         Ok(InboxItem {
             id: r.get(0)?,
             source: r.get(13)?,
             receipt_id: r.get(14)?,
             linked: transaction_id.is_some() && r.get(15)?,
-            paired: r.get(16)?,
+            paired: pair_exists && !pair_mismatch,
+            pair_mismatch,
             format_id: r.get(1)?,
             file_name: r.get(2)?,
             file_row: r.get(3)?,
@@ -629,6 +643,7 @@ pub fn unlink(conn: &Connection, id: i64) -> AppResult<InboxItem> {
 pub struct Reconciliation {
     /// レシートと明細の両方がある取引の数
     pub paired: usize,
+    pub mismatches: Vec<InboxItem>,
     /// 明細から記帳したが、レシートがない
     pub statement_only: Vec<InboxItem>,
     /// カード・電子マネーで払ったレシートから記帳したが、明細にまだ出ていない
@@ -649,10 +664,15 @@ pub fn reconciliation(conn: &Connection, year: i64) -> AppResult<Reconciliation>
     };
     let mut result = Reconciliation {
         paired: 0,
+        mismatches: Vec::new(),
         statement_only: Vec::new(),
         receipt_only: Vec::new(),
     };
     for item in posted {
+        if item.pair_mismatch {
+            result.mismatches.push(item);
+            continue;
+        }
         match (item.source, item.paired) {
             (InboxSource::Statement, true) => result.paired += 1,
             (InboxSource::Statement, false) => result.statement_only.push(item),
@@ -1392,6 +1412,19 @@ pub(crate) mod tests {
             (r.paired, r.receipt_only.len(), r.statement_only.len()),
             (1, 0, 0)
         );
+        drop(conn);
+        transactions::update(&db, saved.id, &entry("2026-03-07", supplies, card, 3600)).unwrap();
+        {
+            let conn = db.conn();
+            let mismatch = reconciliation(&conn, 2026).unwrap();
+            assert_eq!(mismatch.paired, 0);
+            assert!(mismatch.mismatches.iter().any(|item| {
+                item.id == statement_id && item.spend == 3240 && item.pair_mismatch
+            }));
+        }
+        transactions::update(&db, saved.id, &entry("2026-03-07", supplies, card, 3240)).unwrap();
+        let conn = db.conn();
+        assert_eq!(reconciliation(&conn, 2026).unwrap().paired, 1);
         // 外すと確認待ちに戻り、取引は残る
         let back = unlink(&conn, statement_id).unwrap();
         assert_eq!(back.status, InboxStatus::Pending);

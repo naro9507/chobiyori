@@ -336,6 +336,9 @@ function SuggestionLabel({ item }: { item: InboxItem }) {
 			)}
 			{item.status === "posted" && t("status_posted")}
 			{item.paired && <Badge variant="success">{t("paired")}</Badge>}
+			{item.pairMismatch && (
+				<Badge variant="warning">{t("pairMismatch")}</Badge>
+			)}
 			{item.possibleDuplicateId !== null && (
 				<Badge variant="warning">
 					<CircleAlert aria-hidden="true" />

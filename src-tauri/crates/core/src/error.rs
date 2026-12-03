@@ -84,6 +84,8 @@ pub enum ErrorCode {
     OpeningConfirmed,
     /// 期首残高が入力途中のため、棚卸や繰越には使えない
     OpeningNotConfirmed,
+    /// 前年度の期末残高と今期の期首残高が一致しない
+    OpeningCarryMismatch,
     /// 締めた月・年の取引は追加・変更・削除できない
     MonthLocked,
     /// パスワードが違う

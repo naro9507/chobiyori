@@ -359,6 +359,51 @@ pub fn restore(db: &Database, source: &Path, password: Option<&str>, dir: &Path)
     replace_locked(db, &mut live, &ready, dir)
 }
 
+/// 初回起動から復元する。復元ファイルのパスワードで開ける新しい帳簿を用意する。
+/// 既存の帳簿とその WAL を上書きしない。
+pub fn restore_new(path: &Path, source: &Path, password: &str) -> AppResult<()> {
+    let parent = path.parent().ok_or(AppError::new(ErrorCode::FileWrite))?;
+    let write_error = |_| AppError::new(ErrorCode::FileWrite);
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let mut shm = path.as_os_str().to_owned();
+    shm.push("-shm");
+    for existing in [path, Path::new(&wal), Path::new(&shm)] {
+        if existing.try_exists().map_err(write_error)? {
+            return Err(AppError::new(ErrorCode::AlreadySetUp));
+        }
+    }
+
+    let key = super::vault::validate_new(password)?;
+    let original = open_backup(source, Some(&key))?;
+    let staged = tempfile::tempdir_in(parent).map_err(write_error)?;
+    let incoming = staged.path().join("restore.db");
+    export_to(&original, &incoming, Some(&key))?;
+    {
+        let ready = connect(&incoming, Some(key.as_str()))?;
+        migrate(&ready)?;
+        set_dir(&ready, None)?;
+        ready.execute(
+            "DELETE FROM settings WHERE key=?1",
+            [super::vault::DEVICE_BINDING],
+        )?;
+        audit::event(&ready, "books", "restore", None, None)?;
+        let mode: String =
+            ready.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))?;
+        if mode != "delete" {
+            return Err(AppError::new(ErrorCode::FileWrite));
+        }
+    }
+    let ready = tempfile::TempPath::try_from_path(incoming).map_err(write_error)?;
+    ready.persist_noclobber(path).map_err(|err| {
+        if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+            AppError::new(ErrorCode::AlreadySetUp)
+        } else {
+            write_error(err.error)
+        }
+    })
+}
+
 pub(crate) fn replace_locked(
     db: &Database,
     live: &mut Connection,
@@ -509,6 +554,31 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_can_start_a_new_book_but_cannot_replace_an_existing_one() {
+        let old = tempfile::tempdir().unwrap();
+        let previous = books(old.path());
+        set_dir(&previous.conn(), Some(&old.path().join("old-folder"))).unwrap();
+        add(&previous, 1200);
+        let name = create(&previous, old.path(), BackupKind::Manual).unwrap();
+        let source = old.path().join(name);
+
+        let new = tempfile::tempdir().unwrap();
+        let path = new.path().join("books.db");
+        assert!(restore_new(&path, &source, "wrong password").is_err());
+        assert!(!path.exists());
+        restore_new(&path, &source, "correct horse").unwrap();
+        assert_eq!(
+            restore_new(&path, &source, "correct horse")
+                .unwrap_err()
+                .code,
+            ErrorCode::AlreadySetUp
+        );
+        let db = vault::unlock(&path, "correct horse").unwrap();
+        assert_eq!(count(&db), 1);
+        assert_eq!(dir(&db.conn(), new.path()).unwrap(), new.path());
+    }
+
+    #[test]
     fn restored_books_keep_the_local_backup_dir_and_create_a_new_auto_backup() {
         let old = tempfile::tempdir().unwrap();
         let previous = books(old.path());
@@ -579,6 +649,7 @@ mod tests {
                 DROP TRIGGER account_label_history;
                 DROP TRIGGER sub_account_label_history;
                 DROP TRIGGER partner_label_history;
+                ALTER TABLE fiscal_years DROP COLUMN simplified_tax_snapshot;
                 PRAGMA user_version = 14;",
             )
             .unwrap();

@@ -349,21 +349,24 @@ pub fn consumption(conn: &Connection, year: i64) -> AppResult<ConsumptionReport>
     let tax_status = year_status(conn, year)?;
     let from = taxable_from(conn, year)?;
     let start = from.clone().unwrap_or_else(|| format!("{:04}-12-32", year));
-    let default_category: Option<i64> = conn
-        .query_row(
-            "SELECT simplified_tax_category FROM business_profile WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
+    let default_category: Option<i64> = conn.query_row(
+        "SELECT CASE WHEN fy.simplified_tax_snapshot IS NULL THEN
+                    (SELECT simplified_tax_category FROM business_profile WHERE id = 1)
+                 ELSE json_extract(fy.simplified_tax_snapshot, '$.default') END
+         FROM fiscal_years fy WHERE fy.year = ?1",
+        [year],
+        |r| r.get(0),
+    )?;
 
     let mut stmt = conn.prepare(
-        "SELECT l.account_id, l.tax_category, a.simplified_tax_category,
+        "SELECT l.account_id, l.tax_category,
+                CASE WHEN fy.simplified_tax_snapshot IS NULL THEN a.simplified_tax_category
+                     ELSE json_extract(fy.simplified_tax_snapshot, '$.accounts.' || a.id) END,
                 sum(CASE WHEN l.side = 'credit' THEN l.amount ELSE -l.amount END)
          FROM journal_lines l
          JOIN transactions t ON t.id = l.transaction_id
          JOIN accounts a ON a.id = l.account_id
+         JOIN fiscal_years fy ON fy.year = t.fiscal_year
          WHERE t.fiscal_year = ?1 AND t.date >= ?2
            AND l.tax_category IN ('taxable_sales_10', 'taxable_sales_8')
          GROUP BY l.account_id, l.tax_category
@@ -522,6 +525,7 @@ pub struct IncomeGuide {
     pub income: i64,
     /// 決算書の金額に直すところがある（決算の画面で確かめる）
     pub issue_count: usize,
+    pub transfer_blocked: bool,
 }
 
 fn item(key: &str, no: &str, ja: &str, en: &str, value: i64, total: bool) -> GuideItem {
@@ -648,6 +652,7 @@ pub fn income_guide(conn: &Connection, year: i64) -> AppResult<IncomeGuide> {
             .map(|amount| st.income_before_deduction - amount),
         income: st.income,
         issue_count: st.issues.len(),
+        transfer_blocked: st.issues.iter().any(|issue| issue.code.blocks_transfer()),
     })
 }
 
@@ -978,6 +983,24 @@ mod tests {
                 was_exempt: None,
             },
         )
+    }
+
+    #[test]
+    fn closing_preserves_the_simplified_tax_settings_until_reopened() {
+        let db = set_up_db();
+        set_tax_status(&db, 2026, TaxStatus::Simplified).unwrap();
+        set_simplified_category(&db.conn(), Some(1)).unwrap();
+        let sales_id = account(&db.conn(), "401");
+        sale(&db, "2026-10-01", 1_100_000, TaxCategory::TaxableSales10);
+        let total = || consumption(&db.conn(), 2026).unwrap().tax.simplified.total;
+        assert_eq!(total(), 10_000);
+        crate::locks::set_year_closed(&db, 2026, true).unwrap();
+        set_simplified_category(&db.conn(), Some(5)).unwrap();
+        set_account_category(&db.conn(), sales_id, Some(2)).unwrap();
+        crate::locks::set_year_closed(&db, 2026, true).unwrap();
+        assert_eq!(total(), 10_000);
+        crate::locks::set_year_closed(&db, 2026, false).unwrap();
+        assert_eq!(total(), 20_000);
     }
 
     #[test]

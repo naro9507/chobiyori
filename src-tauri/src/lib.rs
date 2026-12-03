@@ -81,6 +81,7 @@ pub fn run() {
             commands::security::select_backup,
             commands::security::inspect_backup,
             commands::security::restore_backup,
+            commands::security::restore_new_books,
             commands::security::lock_status,
             commands::security::set_month_lock,
             commands::security::set_year_closed,

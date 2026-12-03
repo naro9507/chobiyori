@@ -38,6 +38,7 @@ const settingsPath: string =
  */
 export function ReceiptsPanel() {
 	const inbox = useTranslations("inbox")
+	const receiptSettings = useTranslations("receiptSettings")
 	const t = useTranslations("receipts")
 	const errorMessage = useErrorMessage()
 	const settings = useReceiptSettings()
@@ -93,6 +94,11 @@ export function ReceiptsPanel() {
 					{t("readAll", { count: waiting.length })}
 				</Button>
 			</div>
+			{ready && waiting.length > 0 && (
+				<p className="text-muted-foreground text-sm">
+					{receiptSettings("consentFreeTier")}
+				</p>
+			)}
 			{!ready && settings.data && (
 				<div className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
 					<p>{t("notReady")}</p>

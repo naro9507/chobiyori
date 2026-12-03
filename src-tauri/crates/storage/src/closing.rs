@@ -65,6 +65,7 @@ pub struct OpeningBalances {
     pub rows: Vec<OpeningRow>,
     pub totals: OpeningTotals,
     pub confirmed: bool,
+    pub previous_closing_mismatch: bool,
 }
 
 /// 帳簿に反映する期首残高。編集中の残高は期首残高の画面だけで読む。
@@ -107,6 +108,34 @@ fn totals_of(conn: &Connection, rows: &[OpeningRow]) -> AppResult<OpeningTotals>
     Ok(closing::opening_totals(&pairs))
 }
 
+/// 期首残高と、前年度の現在の期末残高から作る繰越額を照合する。
+fn previous_closing_mismatch(conn: &Connection, year: i64) -> AppResult<bool> {
+    let previous = year - 1;
+    let previous_exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM fiscal_years WHERE year = ?1)",
+        [previous],
+        |row| row.get(0),
+    )?;
+    if !previous_exists {
+        return Ok(false);
+    }
+    let tb = reports::trial_balance(conn, previous, 1, 12)?;
+    let expected = closing::carry_forward_rows(
+        &account_figures(conn, &tb)?,
+        account_by_line(conn, "bs.capital")?,
+        tb.pre_tax_income,
+    );
+    let mut opening = read_opening(conn, year, true)?;
+    opening.retain(|_, amount| *amount != 0);
+    let expected: HashMap<_, _> = expected
+        .rows
+        .into_iter()
+        .filter(|row| row.amount != 0)
+        .map(|row| (row.account_id, row.amount))
+        .collect();
+    Ok(opening != expected)
+}
+
 pub fn opening(conn: &Connection, year: i64) -> AppResult<OpeningBalances> {
     let info = year_info(conn, year)?;
     let mut rows: Vec<OpeningRow> = read_opening(conn, year, false)?
@@ -119,6 +148,7 @@ pub fn opening(conn: &Connection, year: i64) -> AppResult<OpeningBalances> {
         totals: totals_of(conn, &rows)?,
         rows,
         confirmed: info.opening_confirmed,
+        previous_closing_mismatch: previous_closing_mismatch(conn, year)?,
     })
 }
 
@@ -573,9 +603,32 @@ pub fn statement(conn: &Connection, year: i64) -> AppResult<StatementAmounts> {
             .map_err(|_| AppError::new(ErrorCode::InvalidFormat))?;
         closing::apply_white_deduction(&mut statement, deduction);
     }
-    let depreciation = fixed_assets::for_year(conn, year)?
-        .assets
+    if previous_closing_mismatch(conn, year)? {
+        statement.issues.push(closing::StatementIssue {
+            code: closing::StatementIssueCode::OpeningCarryMismatch,
+            value: Some((year - 1).to_string()),
+        });
+    }
+    let assets = fixed_assets::for_year(conn, year)?.assets;
+    let unposted = assets
+        .iter()
+        .filter(|asset| {
+            asset.transaction_id.is_none()
+                && asset
+                    .depreciation
+                    .as_ref()
+                    .is_some_and(|d| d.depreciation > 0)
+        })
+        .count();
+    if unposted != 0 {
+        statement.issues.push(closing::StatementIssue {
+            code: closing::StatementIssueCode::DepreciationUnposted,
+            value: Some(unposted.to_string()),
+        });
+    }
+    let depreciation = assets
         .into_iter()
+        .filter(|asset| asset.transaction_id.is_some())
         .filter_map(|a| {
             let d = a.depreciation?;
             Some(DepreciationRow {
@@ -627,6 +680,9 @@ pub fn carry_forward(db: &Database, year: i64, overwrite: bool) -> AppResult<Car
     db.transaction(|tx| {
         let info = year_info(tx, year)?;
         ensure_opening_ready(tx, year)?;
+        if previous_closing_mismatch(tx, year)? {
+            return Err(AppError::new(ErrorCode::OpeningCarryMismatch));
+        }
         let next_year = year + 1;
         if next_year > 2100 {
             return Err(AppError::field(ErrorCode::OutOfRange, "fiscalYear"));
@@ -891,6 +947,43 @@ mod tests {
         assert!(!list.iter().find(|i| i.item == "depreciation").unwrap().done);
     }
 
+    #[test]
+    fn a_corrected_previous_year_needs_to_be_carried_forward_again() {
+        let db = set_up_db();
+        let (cash, sales) = {
+            let conn = db.conn();
+            (account(&conn, "101"), account(&conn, "401"))
+        };
+        let transaction = create(&db, 2026, &entry("2026-12-01", cash, sales, 100_000)).unwrap();
+        carry_forward(&db, 2026, false).unwrap();
+        assert!(!opening(&db.conn(), 2027).unwrap().previous_closing_mismatch);
+
+        crate::transactions::update(
+            &db,
+            transaction.id,
+            &entry("2026-12-01", cash, sales, 120_000),
+        )
+        .unwrap();
+        assert!(opening(&db.conn(), 2027).unwrap().previous_closing_mismatch);
+        assert!(
+            crate::filing::income_guide(&db.conn(), 2027)
+                .unwrap()
+                .transfer_blocked
+        );
+        assert_eq!(
+            carry_forward(&db, 2027, false).unwrap_err().code,
+            ErrorCode::OpeningCarryMismatch
+        );
+        let later = create(&db, 2027, &entry("2027-01-01", cash, sales, 1000)).unwrap();
+
+        carry_forward(&db, 2026, true).unwrap();
+        let conn = db.conn();
+        let balances = opening(&conn, 2027).unwrap();
+        assert!(!balances.previous_closing_mismatch);
+        assert!(balances.rows.contains(&row(cash, 120_000)));
+        assert_eq!(crate::transactions::get(&conn, later.id).unwrap(), later);
+    }
+
     /// 1 年分の帳簿をつけ、決算書の金額と翌年への繰越を確かめる。
     #[test]
     fn year_end_statement_and_carry_forward() {
@@ -926,6 +1019,13 @@ mod tests {
         create(&db, 2026, &entry("2026-09-01", cash, contributions, 50_000)).unwrap();
         // パソコン（定額法・事業 60%）: 償却 45,000 のうち経費 27,000、事業主貸 18,000
         let asset = fixed_assets::create(&db.conn(), &pc(tools)).unwrap();
+        let draft = statement(&db.conn(), 2026).unwrap();
+        assert!(draft.depreciation.is_empty());
+        assert!(draft
+            .statement
+            .issues
+            .iter()
+            .any(|issue| { issue.code == closing::StatementIssueCode::DepreciationUnposted }));
         fixed_assets::record(&db, 2026, &[asset.id]).unwrap();
 
         let amounts = statement(&db.conn(), 2026).unwrap();

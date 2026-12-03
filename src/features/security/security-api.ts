@@ -35,7 +35,11 @@ export function useOpenBooks() {
 		mutationFn: (
 			input:
 				| {
-						command: "create_books" | "unlock_books" | "encrypt_books"
+						command:
+							| "create_books"
+							| "unlock_books"
+							| "encrypt_books"
+							| "restore_new_books"
 						password: string
 				  }
 				| { command: "reset_books_password"; recoveryCode: string; new: string }

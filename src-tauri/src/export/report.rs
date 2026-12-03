@@ -497,6 +497,19 @@ pub fn statement(amounts: &StatementAmounts, names: &Names, ctx: &Context) -> Re
     let white = amounts.filing_type == chobiyori_core::master::FilingType::White;
     let s = &amounts.statement;
     let mut sections = Vec::new();
+    let provisional = s.issues.iter().any(|issue| issue.code.blocks_transfer());
+    if provisional {
+        sections.push(simple_section(
+            &l::STATEMENT_PROVISIONAL_TITLE,
+            locale,
+            vec![column(&l::ITEM, locale, 100.0, ColumnKind::Text)],
+            vec![plain(
+                vec![text(l::STATEMENT_PROVISIONAL.get(locale))],
+                0,
+                false,
+            )],
+        ));
+    }
 
     let pl_rows =
         s.pl.iter()
@@ -751,15 +764,17 @@ pub fn statement(amounts: &StatementAmounts, names: &Names, ctx: &Context) -> Re
         ctx,
         sections,
     );
-    r.footnote = Some(
-        if white {
-            l::WHITE_NOTE
-        } else {
-            l::STATEMENT_NOTE
-        }
-        .get(locale)
-        .to_string(),
-    );
+    let note = if white {
+        l::WHITE_NOTE
+    } else {
+        l::STATEMENT_NOTE
+    }
+    .get(locale);
+    r.footnote = Some(if provisional {
+        format!("{} {}", l::STATEMENT_PROVISIONAL.get(locale), note)
+    } else {
+        note.to_string()
+    });
     r
 }
 

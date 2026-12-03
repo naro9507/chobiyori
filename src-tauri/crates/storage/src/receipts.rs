@@ -53,7 +53,7 @@ pub struct Receipt {
 const MODEL_KEY: &str = "receipt.model";
 const CASH_KEY: &str = "receipt.cash_account_id";
 const CARD_KEY: &str = "receipt.card_account_id";
-const CONSENT_KEY: &str = "receipt.consented_at";
+const CONSENT_KEY: &str = "receipt.consented_v2_at";
 
 /// レシートの読み取りの設定。API キーは OS の資格情報ストアにあり、ここには「あるかどうか」だけ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

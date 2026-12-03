@@ -7,6 +7,12 @@ on:
         required: true
         type: string
   workflow_dispatch:
+    inputs:
+      verified_v1:
+        description: v1 の初回配布物と実機試験の記録を確認した
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -21,6 +27,7 @@ jobs:
     runs-on: ubuntu-26.04
     env:
       BUILT_TAG: ${{ inputs.built_tag }}
+      VERIFIED_V1: ${{ inputs.verified_v1 }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -63,6 +70,18 @@ jobs:
           fi
 
           releases=$(gh api --paginate "repos/$GH_REPO/releases")
+          if [[ "$tag" == v1.* ]] && ! jq -e '
+              any(.[]; (.draft | not) and (.prerelease | not) and (.tag_name | test("^v1\\.[0-9]+\\.[0-9]+$")))
+            ' <<< "$releases" >/dev/null; then
+            if [[ -n "$BUILT_TAG" ]]; then
+              echo "v1 の初回配布は実機試験が済むまで下書きにします"
+              exit 0
+            fi
+            if [[ "$VERIFIED_V1" != true ]]; then
+              echo "::error::v1 の初回配布には実機試験と手動確認が必要です"
+              exit 1
+            fi
+          fi
           # 同じタグがすでに公開済みなら、イミュータブルリリースのため公開し直せない。
           if jq -e --arg tag "$tag" 'any(.[]; .tag_name == $tag and (.draft | not))' \
             <<< "$releases" >/dev/null; then

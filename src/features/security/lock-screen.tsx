@@ -16,7 +16,12 @@ import { fieldError, isAppError } from "@/lib/errors"
 import { useErrorMessage } from "@/lib/use-error-message"
 import { DeviceUnlock, useLoginStatus } from "./account-login"
 import { PASSWORD_MIN, useNewPasswordCheck } from "./new-password-check"
-import { type BookStatus, useOpenBooks } from "./security-api"
+import {
+	type BookStatus,
+	useInspectBackup,
+	useOpenBooks,
+	useSelectBackup,
+} from "./security-api"
 
 /** `seconds` 秒から 1 秒ずつ減らした残りの秒数。 */
 function useCountdown(seconds: number) {
@@ -252,7 +257,86 @@ export function LockScreen({ status }: { status: BookStatus }) {
 						)}
 					</form>
 				</CardContent>
+				{status.state === "notCreated" && <RestoreNewBook />}
 			</Card>
 		</main>
+	)
+}
+
+function RestoreNewBook() {
+	const t = useTranslations("backup")
+	const errorMessage = useErrorMessage()
+	const select = useSelectBackup()
+	const inspect = useInspectBackup()
+	const restore = useOpenBooks()
+	const [file, setFile] = useState<string | null>(null)
+	const [password, setPassword] = useState("")
+	const busy = select.isPending || inspect.isPending || restore.isPending
+	const error = select.error ?? inspect.error ?? restore.error
+	return (
+		<CardContent className="space-y-3 border-t pt-4">
+			<p className="text-sm">{t("startFromBackup")}</p>
+			<Button
+				type="button"
+				variant="outline"
+				disabled={busy}
+				onClick={() =>
+					select.mutate(null, {
+						onSuccess: (name) => {
+							if (!name) return
+							setFile(name)
+							setPassword("")
+							inspect.reset()
+							restore.reset()
+						},
+					})
+				}
+			>
+				{t("restoreOther")}
+			</Button>
+			{file && (
+				<form
+					className="space-y-3"
+					onSubmit={(event) => {
+						event.preventDefault()
+						if (!password || busy) return
+						if (inspect.data) {
+							restore.mutate({ command: "restore_new_books", password })
+						} else {
+							inspect.mutate(password)
+						}
+					}}
+				>
+					<p className="break-all text-sm">{file}</p>
+					<Field label={t("backupPassword")} required>
+						<PasswordInput
+							value={password}
+							onChange={(event) => {
+								setPassword(event.target.value)
+								inspect.reset()
+								restore.reset()
+							}}
+						/>
+					</Field>
+					{inspect.data && (
+						<p role="status" className="text-sm">
+							{t("newBackupSummary", {
+								name: inspect.data.tradeName,
+								count: inspect.data.transactions,
+								years: inspect.data.fiscalYears.join(", "),
+							})}
+						</p>
+					)}
+					<Button type="submit" disabled={!password || busy}>
+						{t(inspect.data ? "restoreButton" : "newBackupInspect")}
+					</Button>
+				</form>
+			)}
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{errorMessage(error)}
+				</p>
+			)}
+		</CardContent>
 	)
 }

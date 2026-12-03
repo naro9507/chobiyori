@@ -321,13 +321,37 @@ fn chosen(state: &RestoreState) -> AppResult<PathBuf> {
 /// 選んだバックアップの中身を見る。`password` はそのバックアップのパスワード（None ならいまの）。
 #[tauri::command]
 pub async fn inspect_backup(
-    db: State<'_, Database>,
+    app: AppHandle,
     state: State<'_, RestoreState>,
     password: Option<String>,
 ) -> AppResult<BackupSummary> {
     let path = chosen(&state)?;
-    let key = password.or_else(|| db.key().map(|k| k.as_str().to_string()));
+    let key = password.or_else(|| {
+        app.try_state::<Database>()?
+            .key()
+            .map(|k| k.as_str().to_string())
+    });
     backup::inspect(&path, key.as_deref())
+}
+
+/// 新しい端末では、初期設定を作らずに既存のバックアップを使う。
+#[tauri::command]
+pub async fn restore_new_books(
+    app: AppHandle,
+    files: State<'_, BookFiles>,
+    state: State<'_, RestoreState>,
+    password: String,
+) -> AppResult<()> {
+    let _access = files.access.lock().unwrap_or_else(|p| p.into_inner());
+    ensure_not_open(&app)?;
+    let ownership = files.claim()?;
+    let source = chosen(&state)?;
+    backup::restore_new(&files.path, &source, &password)?;
+    let db = vault::unlock(&files.path, &password)?;
+    open_books(&app, db, ownership);
+    super::account_login::discard_device_record();
+    *state.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    Ok(())
 }
 
 /// 選んだバックアップから復元する。入れ替える前に、いまの帳簿のバックアップを作る。

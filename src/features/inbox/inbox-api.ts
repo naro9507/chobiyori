@@ -141,6 +141,7 @@ export type InboxItem = {
 	linked: boolean
 	/** 取引に、レシートと明細の両方がある */
 	paired: boolean
+	pairMismatch?: boolean
 	formatId: number | null
 	fileName: string
 	fileRow: number
@@ -486,6 +487,7 @@ export type ReadOutcome = { receipt: Receipt | null; remaining: number }
 
 export type Reconciliation = {
 	paired: number
+	mismatches?: InboxItem[]
 	statementOnly: InboxItem[]
 	receiptOnly: InboxItem[]
 }

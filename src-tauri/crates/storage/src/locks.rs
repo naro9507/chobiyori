@@ -96,11 +96,19 @@ pub fn set_month(db: &Database, year: i64, month: u32, locked: bool) -> AppResul
 /// 年度を締める・締めを外す。締めた年度はすべての月が書き換えられない。
 pub fn set_year_closed(db: &Database, year: i64, closed: bool) -> AppResult<LockStatus> {
     db.transaction(|tx| {
-        status(tx, year)?;
+        let current = status(tx, year)?;
+        if current.year_closed == closed {
+            return Ok(current);
+        }
         tx.execute(
             "UPDATE fiscal_years
              SET status = CASE WHEN ?2 THEN 'closed' ELSE 'open' END,
-                 closed_at = CASE WHEN ?2 THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END
+                 closed_at = CASE WHEN ?2 THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END,
+                 simplified_tax_snapshot = CASE WHEN ?2 THEN json_object(
+                    'default', (SELECT simplified_tax_category FROM business_profile WHERE id = 1),
+                    'accounts', (SELECT json_group_object(id, simplified_tax_category) FROM accounts
+                                 WHERE simplified_tax_category IS NOT NULL)
+                 ) END
              WHERE year = ?1",
             params![year, closed],
         )?;
