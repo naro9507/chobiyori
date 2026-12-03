@@ -20,6 +20,7 @@ import { Field } from "@/components/ui/field"
 import { Input, NativeSelect } from "@/components/ui/input"
 import { RadioCards, RadioCardsItem } from "@/components/ui/radio-cards"
 import { useOpenInvoiceSite } from "@/features/filing/filing-api"
+import { HandoffCard } from "@/features/handoff/handoff-card"
 import {
 	defaultFeatures,
 	type FilingType,
@@ -220,6 +221,8 @@ export function SetupPage() {
 					<h1 className="font-bold text-2xl leading-snug">{t("title")}</h1>
 					<p className="text-muted-foreground text-sm">{t("intro")}</p>
 				</header>
+
+				{step === "business" && <HandoffCard onlyReceive />}
 
 				{step === "business" && (
 					<Card>

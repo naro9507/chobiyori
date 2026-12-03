@@ -23,6 +23,7 @@ import {
 	useImportPreview,
 	useRunImport,
 } from "@/features/data/import-api"
+import { HandoffCard } from "@/features/handoff/handoff-card"
 import { useFiscalYear } from "@/features/journal/journal-api"
 import { useJournalMasters } from "@/features/journal/use-master-items"
 import { ExportButtons } from "@/features/ledger/export-buttons"
@@ -40,6 +41,7 @@ export function DataPage() {
 		<Page screen="data">
 			<ImportCard />
 			<BackupCard />
+			<HandoffCard />
 			<ExportCard />
 			<HistoryCard />
 		</Page>
