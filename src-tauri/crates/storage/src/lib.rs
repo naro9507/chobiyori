@@ -41,6 +41,9 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+const RECEIVED_BILL_LINK: &str = include_str!("migrations/0017_received_bill_transaction.sql");
+const HANDOFF_HISTORY: &str = include_str!("migrations/0017_handoff.sql");
+
 /// スキーマの変更。番号順に 1 回だけ当てる。適用済みの番号は `PRAGMA user_version` に持つ。
 /// 一度配布したファイルは書き換えず、変更は新しいファイルとして足す。
 pub const MIGRATIONS: &[&str] = &[
@@ -60,8 +63,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0014_document_mail_template.sql"),
     include_str!("migrations/0015_received_bills.sql"),
     include_str!("migrations/0016_book_history.sql"),
-    include_str!("migrations/0017_handoff.sql"),
-    include_str!("migrations/0017_received_bill_transaction.sql"),
+    RECEIVED_BILL_LINK,
+    HANDOFF_HISTORY,
 ];
 
 pub struct Database {
@@ -193,6 +196,20 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     }
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = index + 1;
+        // v0.6.0 は 17 と 18 の順を逆にしていた。17 の直後に終了した帳簿には
+        // 引き継ぎ履歴がすでにあるので、受取請求書と取引をつなぐ列を加える。
+        let sql = if current == 17
+            && version == 18
+            && conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'handoff_history')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            RECEIVED_BILL_LINK
+        } else {
+            sql
+        };
         conn.execute_batch(&format!(
             "BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;"
         ))
@@ -270,6 +287,75 @@ mod tests {
             .query_row("SELECT count(*) FROM templates", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    fn books_at_version_17(migration: &str) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..16] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(migration).unwrap();
+        conn.pragma_update(None, "user_version", 17).unwrap();
+        conn
+    }
+
+    #[test]
+    fn migration_preserves_received_bill_links_from_v050() {
+        let conn = books_at_version_17(include_str!(
+            "migrations/0017_received_bill_transaction.sql"
+        ));
+        conn.execute_batch(
+            "INSERT INTO fiscal_years (year, filing_type, tax_status) VALUES (2026, 'blue65', 'exempt');
+             INSERT INTO transactions (id, fiscal_year, date) VALUES (42, 2026, '2026-12-01');
+             INSERT INTO received_bills (id, payee, due_date, amount, paid, transaction_id)
+             VALUES (1, 'テスト取引先', '2026-12-01', 500, 1, 42);",
+        )
+        .unwrap();
+
+        let db = Database::init(conn).unwrap();
+        let conn = db.conn();
+        let link: i64 = conn
+            .query_row(
+                "SELECT transaction_id FROM received_bills WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(link, 42);
+        let revisions: i64 = conn
+            .query_row("SELECT count(*) FROM handoff_history", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(revisions, 0);
+    }
+
+    #[test]
+    fn migration_resumes_after_v060_stopped_between_versions_17_and_18() {
+        let conn = books_at_version_17(include_str!("migrations/0017_handoff.sql"));
+        conn.execute_batch(
+            "INSERT INTO received_bills (id, payee, due_date, amount)
+             VALUES (1, 'テスト取引先', '2026-12-01', 500);
+             INSERT INTO handoff_history (revision) VALUES (zeroblob(32));",
+        )
+        .unwrap();
+
+        let db = Database::init(conn).unwrap();
+        let conn = db.conn();
+        let link: Option<i64> = conn
+            .query_row(
+                "SELECT transaction_id FROM received_bills WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(link, None);
+        let revisions: i64 = conn
+            .query_row("SELECT count(*) FROM handoff_history", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(revisions, 1);
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
     }
 
     #[test]
