@@ -167,7 +167,7 @@ fn assign_tax_defaults(
         return Ok(0);
     }
     let end = before;
-    let (_, month, _) = journal::parse_date(&start).ok_or(AppError::new(ErrorCode::Database))?;
+    let (_, month, _) = journal::parse_date(start).ok_or(AppError::new(ErrorCode::Database))?;
     let locked: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM month_locks WHERE fiscal_year = ?1 AND month >= ?2
                        AND (?3 IS NULL OR printf('%04d-%02d-01', fiscal_year, month) < ?3))",
