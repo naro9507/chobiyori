@@ -483,6 +483,12 @@ export type AddReceiptsResult = {
 	rejected: number
 }
 
+export type ReceiptReadTarget = { id: number; sha256: string }
+
+export function receiptReadTarget(receipt: Receipt): ReceiptReadTarget {
+	return { id: receipt.id, sha256: receipt.attachment.sha256 }
+}
+
 export type ReadOutcome = { receipt: Receipt | null; remaining: number }
 
 export type Reconciliation = {
@@ -494,6 +500,51 @@ export type Reconciliation = {
 
 const receiptsKey = ["receipts"]
 const receiptSettingsKey = ["receipt-settings"]
+
+const receiptFolderKey = ["receipt-import-folder"]
+
+export type FolderImportResult = Omit<AddReceiptsResult, "restored"> & {
+	pending: number
+}
+
+export function useReceiptFolder() {
+	return useQuery({
+		queryKey: receiptFolderKey,
+		queryFn: () => callCommand<string | null>("get_receipt_import_folder"),
+		retry: false,
+	})
+}
+
+export function useSetReceiptFolder() {
+	const client = useQueryClient()
+	return useMutation({
+		mutationFn: async (action: "choose" | "clear") => {
+			if (action === "choose") {
+				return callCommand<string | null>("choose_receipt_import_folder")
+			}
+			await callCommand<void>("clear_receipt_import_folder")
+			return null
+		},
+		onSuccess: async (folder, action) => {
+			if (action === "clear" || folder !== null) {
+				await client.cancelQueries({ queryKey: receiptFolderKey })
+				client.setQueryData(receiptFolderKey, folder)
+			}
+		},
+	})
+}
+
+export function useImportReceiptFolder() {
+	const client = useQueryClient()
+	return useMutation({
+		mutationFn: () =>
+			callCommand<FolderImportResult>("import_receipts_from_registered_folder"),
+		onSettled: async () => {
+			await client.cancelQueries({ queryKey: receiptsKey })
+			await client.invalidateQueries({ queryKey: receiptsKey })
+		},
+	})
+}
 
 function useInvalidateReceipts() {
 	return useInvalidateInbox()
@@ -556,8 +607,8 @@ export function useAddReceipts() {
 }
 
 /** 読み取り待ちのレシートを 1 枚読む。 */
-export function readNextReceipt() {
-	return callCommand<ReadOutcome>("read_next_receipt")
+export function readNextReceipt(target: ReceiptReadTarget) {
+	return callCommand<ReadOutcome>("read_next_receipt", { target })
 }
 
 export function useInvalidateReceiptsAfterReading() {

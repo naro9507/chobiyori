@@ -12,7 +12,7 @@ const HISTORY: &str = "handoff_history";
 const HISTORY_LIMIT: i64 = 128;
 // 新しい端末設定は既定で送らない。鍵、通知の連携、同意、保存先は各端末に残す。
 const PORTABLE: &str = "(key IN ('features', 'industry_template', 'documents.settings',
-    'receipt.cash_account_id', 'receipt.card_account_id') OR key GLOB 'white_deduction_[0-9][0-9][0-9][0-9]')";
+    'receipt.cash_account_id', 'receipt.card_account_id') OR key GLOB 'receipt.deleted.*' OR key GLOB 'white_deduction_[0-9][0-9][0-9][0-9]')";
 
 pub type Revision = [u8; 32];
 
@@ -331,6 +331,19 @@ mod tests {
             )
             .unwrap();
 
+        crate::receipts::set_import_folder(&source.conn(), Some("/source")).unwrap();
+        crate::receipts::set_import_folder(&dest.conn(), Some("/destination")).unwrap();
+        let jpeg = crate::test_support::jpeg(1);
+        source
+            .transaction(|tx| {
+                crate::receipts::add_files(tx, &[("receipt.jpg".into(), jpeg.clone())])
+            })
+            .unwrap();
+        let id = crate::receipts::list(&source.conn()).unwrap()[0].id;
+        source
+            .transaction(|tx| crate::receipts::delete(tx, id))
+            .unwrap();
+
         assert!(migrate_book(&source, &dest, &disk).unwrap());
         assert_eq!(revision(&source).unwrap(), revision(&dest).unwrap());
         let copied: String = dest
@@ -342,6 +355,18 @@ mod tests {
             )
             .unwrap();
         assert_eq!(copied, "destination-only");
+        assert_eq!(
+            crate::receipts::import_folder(&dest.conn())
+                .unwrap()
+                .as_deref(),
+            Some("/destination")
+        );
+        let skipped = dest
+            .transaction(|tx| {
+                crate::receipts::add_registered_folder_file(tx, "receipt.jpg".into(), jpeg.clone())
+            })
+            .unwrap();
+        assert_eq!(skipped.duplicates, 1);
         let exported = disk.path().join("transfer.db");
         assert!(backup::inspect(&exported, None).is_err());
         assert!(backup::inspect(&exported, Some("password for source")).is_err());

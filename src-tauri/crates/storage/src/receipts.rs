@@ -13,6 +13,39 @@ use chobiyori_core::string_enum;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+// フォルダのパスは端末固有の設定。LAN 引き継ぎの対象には含めない。
+const IMPORT_FOLDER_SETTING: &str = "receipt_watch_folder";
+
+pub fn import_folder(conn: &Connection) -> AppResult<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [IMPORT_FOLDER_SETTING],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+pub fn set_import_folder(conn: &Connection, folder: Option<&str>) -> AppResult<()> {
+    if let Some(folder) = folder {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![IMPORT_FOLDER_SETTING, folder],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [IMPORT_FOLDER_SETTING],
+        )?;
+    }
+    Ok(())
+}
+
+// 削除済みの画像は、保存したフォルダを取り込み直すときに飛ばす。
+// 帳簿の内容と一緒に引き継ぐため handoff::PORTABLE に加えている。
+const DELETED_RECEIPT_KEY_PREFIX: &str = "receipt.deleted.";
+
 string_enum! {
     pub enum ReceiptStatus {
         /// 読み取り待ち（オフラインのときもここで待つ）
@@ -305,8 +338,40 @@ pub struct AddReceiptsResult {
     pub rejected: usize,
 }
 
+/// 登録フォルダからの取り込みでは、削除済み・対象外の画像を再登録しない。
+pub fn add_registered_folder_file(
+    conn: &Connection,
+    name: String,
+    bytes: Vec<u8>,
+) -> AppResult<AddReceiptsResult> {
+    let key = format!(
+        "{DELETED_RECEIPT_KEY_PREFIX}{}",
+        attachments::sha256_hex(&bytes)
+    );
+    let deleted: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ?1)",
+        [key],
+        |r| r.get(0),
+    )?;
+    if deleted {
+        return Ok(AddReceiptsResult {
+            duplicates: 1,
+            ..Default::default()
+        });
+    }
+    add_files_inner(conn, &[(name, bytes)], false)
+}
+
 /// レシートの画像を取り込む。対象外の同じ画像は、読み取った内容ごと確認待ちに戻す。
 pub fn add_files(conn: &Connection, files: &[(String, Vec<u8>)]) -> AppResult<AddReceiptsResult> {
+    add_files_inner(conn, files, true)
+}
+
+fn add_files_inner(
+    conn: &Connection,
+    files: &[(String, Vec<u8>)],
+    restore_ignored: bool,
+) -> AppResult<AddReceiptsResult> {
     let mut result = AddReceiptsResult::default();
     for (name, bytes) in files {
         conn.execute_batch("SAVEPOINT receipt_file")?;
@@ -318,7 +383,7 @@ pub fn add_files(conn: &Connection, files: &[(String, Vec<u8>)]) -> AppResult<Ad
             )?;
             if inserted == 1 {
                 result.added += 1;
-            } else {
+            } else if restore_ignored {
                 let restored = conn.execute(
                     "UPDATE inbox_items SET ignored = 0
                      WHERE id = (SELECT inbox_item_id FROM receipts WHERE attachment_id = ?1)
@@ -327,6 +392,8 @@ pub fn add_files(conn: &Connection, files: &[(String, Vec<u8>)]) -> AppResult<Ad
                 )?;
                 result.restored += restored;
                 result.duplicates += 1 - restored;
+            } else {
+                result.duplicates += 1;
             }
             Ok(())
         })();
@@ -345,12 +412,24 @@ pub fn add_files(conn: &Connection, files: &[(String, Vec<u8>)]) -> AppResult<Ad
     Ok(result)
 }
 
+#[derive(Deserialize)]
+pub struct ReadTarget {
+    pub id: i64,
+    pub sha256: String,
+}
+
 /// 次に読み取るレシート（id・種類・中身）。送ってよいものだけ。
-pub fn next_to_read(conn: &Connection) -> AppResult<Option<(i64, String, Vec<u8>)>> {
+pub fn next_to_read(
+    conn: &Connection,
+    target: Option<&ReadTarget>,
+) -> AppResult<Option<(i64, String, Vec<u8>)>> {
     let next: Option<(i64, i64)> = conn
         .query_row(
-            "SELECT id, attachment_id FROM receipts WHERE status = 'waiting' AND send_allowed = 1 ORDER BY id LIMIT 1",
-            [],
+            "SELECT r.id, r.attachment_id FROM receipts r JOIN attachments a ON a.id = r.attachment_id
+             WHERE r.status = 'waiting' AND r.send_allowed = 1
+               AND (?1 IS NULL OR (r.id = ?1 AND a.sha256 = ?2))
+             ORDER BY r.id LIMIT 1",
+            params![target.map(|r| r.id), target.map(|r| &r.sha256)],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -569,6 +648,11 @@ pub fn retry(conn: &Connection, id: i64) -> AppResult<Receipt> {
 pub fn delete(conn: &Connection, id: i64) -> AppResult<()> {
     let receipt = get(conn, id)?;
     ensure_editable(&receipt)?;
+    let key = format!("{DELETED_RECEIPT_KEY_PREFIX}{}", receipt.attachment.sha256);
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, '1') ON CONFLICT DO NOTHING",
+        [key],
+    )?;
     conn.execute("DELETE FROM receipts WHERE id = ?1", [id])?;
     if let Some(item) = receipt.inbox_item_id {
         conn.execute(
@@ -617,7 +701,7 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(waiting_count(&conn).unwrap(), 2);
-        let (id, mime, data) = next_to_read(&conn).unwrap().unwrap();
+        let (id, mime, data) = next_to_read(&conn, None).unwrap().unwrap();
         assert_eq!((mime.as_str(), data), ("image/jpeg", jpeg(1)));
         // 送らないことにしたものは読み取りに回さない
         set_send_allowed(&conn, id, false).unwrap();
@@ -648,6 +732,13 @@ pub(crate) mod tests {
         let item = original.inbox_item_id.unwrap();
         crate::inbox::set_ignored(&conn, &[item], true).unwrap();
         let file = ("renamed.jpg".to_string(), jpeg(1));
+        let folder_result =
+            add_registered_folder_file(&conn, file.0.clone(), file.1.clone()).unwrap();
+        assert_eq!(folder_result.duplicates, 1);
+        assert_eq!(
+            get(&conn, id).unwrap().inbox_status,
+            Some(InboxStatus::Ignored)
+        );
         let result = add_files(&conn, std::slice::from_ref(&file)).unwrap();
         assert_eq!(
             result,

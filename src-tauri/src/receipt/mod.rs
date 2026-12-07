@@ -4,6 +4,7 @@
 //! テストでは本物の API を呼ばず、決まった返事を返す偽物を使う。
 //! 送るのはレシートの画像と指示の文だけ。帳簿・取引先・顧客名は送らない。
 
+pub(crate) mod folder;
 pub mod gemini;
 pub mod secret;
 

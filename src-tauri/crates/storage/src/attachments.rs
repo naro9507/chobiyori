@@ -38,7 +38,7 @@ pub fn mime_of(file_name: &str) -> Option<&'static str> {
 }
 
 /// 中身が、拡張子の種類と合っているか（先頭の数バイトで見る）。
-fn looks_like(mime: &str, bytes: &[u8]) -> bool {
+pub fn looks_like(mime: &str, bytes: &[u8]) -> bool {
     match mime {
         "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
         "image/png" => bytes.starts_with(b"\x89PNG"),

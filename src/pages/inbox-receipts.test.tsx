@@ -14,6 +14,7 @@ import {
 import { AppProviders } from "@/app/providers"
 import { createAppRouter } from "@/app/router"
 import type {
+	FolderImportResult,
 	InboxItem,
 	Receipt,
 	ReceiptSettings,
@@ -94,6 +95,9 @@ function receipt(extra: Partial<Receipt> = {}): Receipt {
 let settings: ReceiptSettings
 let receipts: Receipt[]
 let reads: number
+let savedFolder: string | null
+let chosenFolder: string | null
+let runFolderImport: () => Promise<FolderImportResult>
 
 /** レシートから作った候補。同じ口座・同じ金額のカード明細の取引（77）がすでにある。 */
 const receiptItem: InboxItem = {
@@ -160,7 +164,19 @@ beforeEach(() => {
 		}),
 	]
 	reads = 0
-	useReceiptReading.setState({ progress: { kind: "idle" }, interrupted: false })
+	savedFolder = null
+	chosenFolder = null
+	runFolderImport = async () => ({
+		added: 0,
+		duplicates: 0,
+		pending: 0,
+		rejected: 0,
+	})
+	useReceiptReading.setState({
+		progress: { kind: "idle" },
+		interrupted: false,
+		targets: null,
+	})
 	useSettingsStore.setState({ locale: "ja", theme: "light" })
 	ipc.mockReset()
 	ipc.mockImplementation(
@@ -187,6 +203,16 @@ beforeEach(() => {
 					return { paired: 0, statementOnly: [], receiptOnly: [] }
 				case "list_receipts":
 					return receipts
+				case "get_receipt_import_folder":
+					return savedFolder
+				case "choose_receipt_import_folder":
+					if (chosenFolder) savedFolder = chosenFolder
+					return chosenFolder
+				case "clear_receipt_import_folder":
+					savedFolder = null
+					return null
+				case "import_receipts_from_registered_folder":
+					return runFolderImport()
 				case "read_next_receipt": {
 					reads += 1
 					const remaining = 2 - reads
@@ -300,6 +326,117 @@ describe("レシート", () => {
 		expect(reads).toBe(2)
 	})
 
+	it("フォルダの登録・選択のキャンセル・解除では取り込まない", async () => {
+		const user = userEvent.setup()
+		chosenFolder = "/同期/領収書"
+		renderPage("/inbox?view=receipts")
+		const choose = await screen.findByRole("button", {
+			name: "取り込みフォルダを指定",
+		})
+		await waitFor(() => expect(choose).toBeEnabled())
+		await user.click(choose)
+		expect(await screen.findByText("/同期/領収書")).toBeInTheDocument()
+		chosenFolder = null
+		await user.click(screen.getByRole("button", { name: "フォルダを変更" }))
+		expect(screen.getByText("/同期/領収書")).toBeInTheDocument()
+		await user.click(await screen.findByRole("button", { name: "登録を解除" }))
+		expect(
+			await screen.findByRole("button", { name: "取り込みフォルダを指定" })
+		).toBeEnabled()
+		expect(screen.queryByText("/同期/領収書")).not.toBeInTheDocument()
+		expect(ipc).toHaveBeenCalledWith("clear_receipt_import_folder", {})
+		expect(
+			ipc.mock.calls.some(
+				([command]) => command === "import_receipts_from_registered_folder"
+			)
+		).toBe(false)
+	})
+
+	it("登録済みのフォルダからは押したときだけ取り込み、件数と読み取り待ちを表示する", async () => {
+		const user = userEvent.setup()
+		savedFolder = "/同期/領収書"
+		const fresh = receipt({
+			id: 9,
+			attachment: { ...attachment, id: 9, fileName: "new.pdf" },
+		})
+		let completeImport!: (result: FolderImportResult) => void
+		const completion = new Promise<FolderImportResult>((resolve) => {
+			completeImport = resolve
+		})
+		runFolderImport = async () => {
+			const result = await completion
+			receipts = [...receipts, fresh]
+			return result
+		}
+		renderPage("/inbox?view=receipts")
+		const button = await screen.findByRole("button", {
+			name: "登録したフォルダから取り込む",
+		})
+		expect(
+			ipc.mock.calls.some(
+				([command]) => command === "import_receipts_from_registered_folder"
+			)
+		).toBe(false)
+		expect(screen.queryByText("new.pdf")).not.toBeInTheDocument()
+
+		await user.click(button)
+		expect(
+			await screen.findByRole("button", { name: "取り込み中…" })
+		).toBeDisabled()
+		expect(
+			screen.getByRole("button", { name: "フォルダを変更" })
+		).toBeDisabled()
+		completeImport({ added: 1, duplicates: 3, pending: 2, rejected: 1 })
+		expect(
+			await screen.findByText(
+				"追加 1 件、重複・削除済み 3 件、同期待ち 2 件、取り込めないファイル 1 件。"
+			)
+		).toBeInTheDocument()
+		expect(
+			screen.getByText("同期が終わったら、もう一度取り込んでください。")
+		).toBeInTheDocument()
+		expect(await screen.findByText("new.pdf")).toBeInTheDocument()
+		expect(
+			ipc.mock.calls.some(
+				([command]) => command === "import_receipts_from_registered_folder"
+			)
+		).toBe(true)
+		expect(
+			ipc.mock.calls.some(([command]) => command === "read_next_receipt")
+		).toBe(false)
+	})
+
+	it("開けなかったフォルダも、もう一度ボタンを押して取り込める", async () => {
+		const user = userEvent.setup()
+		savedFolder = "/同期/領収書"
+		runFolderImport = async () => {
+			throw { code: "fileRead" }
+		}
+		renderPage("/inbox?view=receipts")
+		await user.click(
+			await screen.findByRole("button", {
+				name: "登録したフォルダから取り込む",
+			})
+		)
+		expect(await screen.findByText(/フォルダを開けません/)).toBeInTheDocument()
+
+		runFolderImport = async () => ({
+			added: 0,
+			duplicates: 1,
+			pending: 0,
+			rejected: 0,
+		})
+		await user.click(
+			await screen.findByRole("button", {
+				name: "登録したフォルダから取り込む",
+			})
+		)
+		expect(
+			await screen.findByText(/追加 0 件、重複・削除済み 1 件/)
+		).toBeInTheDocument()
+		expect(screen.queryByText(/フォルダを開けません/)).not.toBeInTheDocument()
+	})
+
 	it("回数の上限に達したら、サービスが返した秒数だけ待って続ける", async () => {
 		const user = userEvent.setup()
 		settings = {
@@ -354,6 +491,37 @@ describe("レシート", () => {
 		).toBeInTheDocument()
 		expect(reads).toBe(2)
 		expect(useReceiptReading.getState().interrupted).toBe(false)
+	})
+
+	it("中断からの再開でも、開始後に取り込んだレシートを送らない", async () => {
+		settings = {
+			...settings,
+			hasKey: true,
+			consentedAt: "2026-11-16T00:00:00Z",
+		}
+		receipts = [
+			...receipts,
+			receipt({
+				id: 9,
+				attachment: { ...attachment, id: 9, sha256: "new" },
+			}),
+		]
+		useReceiptReading.setState({
+			interrupted: true,
+			targets: [{ id: 3, sha256: "ab" }],
+		})
+		renderPage("/settings")
+		const nav = await screen.findByRole("navigation", {
+			name: "メインメニュー",
+		})
+		expect(
+			await within(nav).findByRole("link", {
+				name: /レシートを 1 枚読み取りました/,
+			})
+		).toBeInTheDocument()
+		expect(
+			ipc.mock.calls.filter(([command]) => command === "read_next_receipt")
+		).toEqual([["read_next_receipt", { target: { id: 3, sha256: "ab" } }]])
 	})
 
 	it("途中で閉じられていても、キーがなければ読まずに印を下ろす", async () => {

@@ -196,6 +196,7 @@ const handlers: Record<string, CommandHandler> = {
 	},
 	reconciliation: () => ({ paired: 0, statementOnly: [], receiptOnly: [] }),
 	list_receipts: () => currentBook().receipts,
+	get_receipt_import_folder: () => null,
 	receipt_settings: () => ({
 		model: "gemini-2.5-flash",
 		cashAccountId: 1,

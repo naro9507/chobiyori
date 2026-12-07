@@ -16,6 +16,7 @@ import { useTranslations } from "@/i18n/use-translations"
 import { useErrorMessage } from "@/lib/use-error-message"
 import {
 	type Receipt,
+	receiptReadTarget,
 	useAddReceipts,
 	useDeleteReceipt,
 	useInvalidateReceiptsAfterReading,
@@ -25,6 +26,7 @@ import {
 	useSetReceiptSendAllowed,
 } from "./inbox-api"
 import { ReceiptFieldsForm } from "./receipt-fields-form"
+import { ReceiptFolderCard } from "./receipt-folder-card"
 import { ReceiptImage } from "./receipt-image"
 import { isReading, useReceiptReading } from "./receipt-reading-store"
 
@@ -56,7 +58,7 @@ export function ReceiptsPanel() {
 	const ready = settings.data?.hasKey && settings.data.consentedAt !== null
 
 	/** 読み取り待ちのレシートを最後まで読む。ほかの画面に移っても続ける。 */
-	const readAll = () => startReading(waiting.length, invalidate)
+	const readAll = () => startReading(waiting.map(receiptReadTarget), invalidate)
 	const busy = isReading(progress)
 
 	return (
@@ -94,6 +96,7 @@ export function ReceiptsPanel() {
 					{t("readAll", { count: waiting.length })}
 				</Button>
 			</div>
+			<ReceiptFolderCard />
 			{ready && waiting.length > 0 && (
 				<p className="text-muted-foreground text-sm">
 					{receiptSettings("consentFreeTier")}
