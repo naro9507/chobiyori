@@ -341,6 +341,7 @@ pub fn restore(db: &Database, source: &Path, password: Option<&str>, dir: &Path)
         |row| row.get(0),
     ))?;
     set_dir(&ready, saved_dir.as_deref().map(Path::new))?;
+    super::receipts::set_import_folder(&ready, None)?;
     // 別の端末で作ったログイン設定を引き継がない。
     ready.execute(
         "DELETE FROM settings WHERE key=?1",
@@ -383,6 +384,7 @@ pub fn restore_new(path: &Path, source: &Path, password: &str) -> AppResult<()> 
         let ready = connect(&incoming, Some(key.as_str()))?;
         migrate(&ready)?;
         set_dir(&ready, None)?;
+        super::receipts::set_import_folder(&ready, None)?;
         ready.execute(
             "DELETE FROM settings WHERE key=?1",
             [super::vault::DEVICE_BINDING],
@@ -498,6 +500,7 @@ mod tests {
                 [vault::DEVICE_BINDING],
             )
             .unwrap();
+        super::super::receipts::set_import_folder(&db.conn(), Some("/synced/receipts")).unwrap();
         let name = create(&db, &backups, BackupKind::Manual).unwrap();
         let file = backups.join(&name);
         assert_eq!(vault::state(&file).unwrap(), vault::BookState::Encrypted);
@@ -517,6 +520,10 @@ mod tests {
         assert_eq!(count(&db), 3);
         restore(&db, &file, None, &backups).unwrap();
         assert_eq!(count(&db), 1);
+        assert_eq!(
+            super::super::receipts::import_folder(&db.conn()).unwrap(),
+            None
+        );
         assert_eq!(
             db.conn()
                 .query_row(

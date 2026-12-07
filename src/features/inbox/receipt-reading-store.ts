@@ -1,7 +1,7 @@
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 import { isAppError } from "@/lib/errors"
-import { readNextReceipt } from "./inbox-api"
+import { type ReceiptReadTarget, readNextReceipt } from "./inbox-api"
 
 /** 回数の上限・混雑のとき、待つ秒数をサービスが教えてくれなければこれだけ待つ */
 const DEFAULT_WAIT_SECONDS = 30
@@ -33,12 +33,14 @@ type ReadingState = {
 	 * 次に起動したとき、立っていれば続きから読む。
 	 */
 	interrupted: boolean
+	/** 読み取りを開始したときの対象のうち、未処理のもの。 */
+	targets: ReceiptReadTarget[] | null
 	/**
 	 * 読み取り待ちのレシートを、1 枚ずつ最後まで読む。読んでいる間に呼んでも、2 つ目は始めない。
 	 * `afterEach` は 1 枚読むたびに呼ぶ（一覧を読み直すため）。
 	 */
 	readAll: (
-		remaining: number,
+		targets: ReceiptReadTarget[],
 		afterEach: () => Promise<unknown>
 	) => Promise<void>
 	/** 読み終えた・止まったことの知らせを消す（読んでいる間は何もしない） */
@@ -58,33 +60,38 @@ export const useReceiptReading = create<ReadingState>()(
 		(set, get) => ({
 			progress: { kind: "idle" },
 			interrupted: false,
+			targets: null,
 			dismiss: () => {
 				if (!isReading(get().progress)) set({ progress: { kind: "idle" } })
 			},
-			readAll: async (remaining, afterEach) => {
+			readAll: async (targets, afterEach) => {
 				if (isReading(get().progress)) return
 				let done = 0
 				// 続けて待った秒数の合計（1 枚読めたら数え直す）
 				let waited = 0
 				set({
-					progress: { kind: "reading", done, remaining },
+					progress: { kind: "reading", done, remaining: targets.length },
 					interrupted: true,
+					targets,
 				})
-				for (;;) {
+				let index = 0
+				while (index < targets.length) {
 					try {
-						const outcome = await readNextReceipt()
-						if (!outcome.receipt) break
-						waited = 0
-						done += 1
+						const outcome = await readNextReceipt(targets[index])
+						index += 1
+						if (outcome.receipt) {
+							waited = 0
+							done += 1
+						}
 						set({
 							progress: {
 								kind: "reading",
 								done,
-								remaining: outcome.remaining,
+								remaining: targets.length - index,
 							},
+							targets: targets.slice(index),
 						})
 						await afterEach()
-						if (outcome.remaining === 0) break
 					} catch (error) {
 						if (
 							isAppError(error) &&
@@ -109,12 +116,17 @@ export const useReceiptReading = create<ReadingState>()(
 						set({
 							progress: { kind: "stopped", done, error },
 							interrupted: false,
+							targets: null,
 						})
 						await afterEach()
 						return
 					}
 				}
-				set({ progress: { kind: "finished", done }, interrupted: false })
+				set({
+					progress: { kind: "finished", done },
+					interrupted: false,
+					targets: null,
+				})
 				await afterEach()
 			},
 		}),
@@ -122,7 +134,7 @@ export const useReceiptReading = create<ReadingState>()(
 			// 端末ごとの小さな記録なので、帳簿の DB ではなく WebView のストレージに置く
 			name: "chobiyori-receipt-reading",
 			storage: createJSONStorage(() => localStorage),
-			partialize: ({ interrupted }) => ({ interrupted }),
+			partialize: ({ interrupted, targets }) => ({ interrupted, targets }),
 		}
 	)
 )

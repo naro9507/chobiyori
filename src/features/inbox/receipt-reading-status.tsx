@@ -3,6 +3,7 @@ import { CircleAlert, Loader2, ScanText } from "lucide-react"
 import { useEffect, useRef } from "react"
 import { useTranslations } from "@/i18n/use-translations"
 import {
+	receiptReadTarget,
 	useInvalidateReceiptsAfterReading,
 	useReceiptSettings,
 	useReceipts,
@@ -74,12 +75,18 @@ function Resume() {
 	useEffect(() => {
 		if (started.current || !settings.data || !receipts.data) return
 		started.current = true
-		const waiting = receipts.data.filter(
-			(r) => r.inboxItemId === null && r.status === "waiting" && r.sendAllowed
-		).length
+		// 更新前に中断した読み取りには対象一覧がないため、従来どおり残りを読む。
+		const waiting =
+			useReceiptReading.getState().targets ??
+			receipts.data
+				.filter(
+					(r) =>
+						r.inboxItemId === null && r.status === "waiting" && r.sendAllowed
+				)
+				.map(receiptReadTarget)
 		const ready = settings.data.hasKey && settings.data.consentedAt !== null
-		if (!ready || waiting === 0) {
-			useReceiptReading.setState({ interrupted: false })
+		if (!ready || waiting.length === 0) {
+			useReceiptReading.setState({ interrupted: false, targets: null })
 			return
 		}
 		void readAll(waiting, invalidate)

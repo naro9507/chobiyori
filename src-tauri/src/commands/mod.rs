@@ -17,6 +17,7 @@ pub mod import;
 pub mod inbox;
 pub mod journal;
 pub mod master;
+pub mod receipt_folder;
 pub mod receipts;
 pub mod received_bills;
 pub mod recurring;

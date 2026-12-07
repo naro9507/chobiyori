@@ -133,13 +133,14 @@ fn today(db: &Database) -> AppResult<String> {
 pub async fn read_next(
     db: &Database,
     reader: Option<&impl ReceiptReader>,
+    target: Option<&receipts::ReadTarget>,
 ) -> AppResult<ReadOutcome> {
     let next = {
         let conn = db.conn();
         if receipts::settings(&conn, false)?.consented_at.is_none() {
             return Err(AppError::new(ErrorCode::ConsentRequired));
         }
-        receipts::next_to_read(&conn)?
+        receipts::next_to_read(&conn, target)?
     };
     let Some((id, mime, bytes)) = next else {
         return Ok(ReadOutcome {
@@ -152,17 +153,32 @@ pub async fn read_next(
     };
     let result = reader.read(&bytes, &mime).await;
     let today = today(db)?;
-    let receipt = db.transaction(|tx| match result {
-        Ok(text) => receipts::record_reading(tx, id, &text, &today).map(Some),
-        Err(ReadError::Rejected) => receipts::record_failure(tx, id, "rejected").map(Some),
-        Err(ReadError::BadResponse) => receipts::record_failure(tx, id, "badResponse").map(Some),
-        Err(ReadError::NoKey) => Err(AppError::new(ErrorCode::NoApiKey)),
-        Err(ReadError::BadKey) => Err(AppError::new(ErrorCode::BadApiKey)),
-        Err(ReadError::Offline) => Err(AppError::new(ErrorCode::Offline)),
-        Err(ReadError::ModelNotFound) => Err(AppError::new(ErrorCode::ModelNotFound)),
-        Err(ReadError::QuotaExhausted) => Err(AppError::new(ErrorCode::QuotaExhausted)),
-        Err(ReadError::RateLimited { retry_after }) => Err(AppError::rate_limited(retry_after)),
-        Err(ReadError::Busy) => Err(AppError::new(ErrorCode::ServiceBusy)),
+    let receipt = db.transaction(|tx| {
+        if let Some(target) = target {
+            match receipts::get(tx, id) {
+                Ok(receipt)
+                    if receipt.attachment.sha256 == target.sha256
+                        && receipt.send_allowed
+                        && receipt.status == receipts::ReceiptStatus::Waiting => {}
+                Ok(_) => return Ok(None),
+                Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        match result {
+            Ok(text) => receipts::record_reading(tx, id, &text, &today).map(Some),
+            Err(ReadError::Rejected) => receipts::record_failure(tx, id, "rejected").map(Some),
+            Err(ReadError::BadResponse) => {
+                receipts::record_failure(tx, id, "badResponse").map(Some)
+            }
+            Err(ReadError::NoKey) => Err(AppError::new(ErrorCode::NoApiKey)),
+            Err(ReadError::BadKey) => Err(AppError::new(ErrorCode::BadApiKey)),
+            Err(ReadError::Offline) => Err(AppError::new(ErrorCode::Offline)),
+            Err(ReadError::ModelNotFound) => Err(AppError::new(ErrorCode::ModelNotFound)),
+            Err(ReadError::QuotaExhausted) => Err(AppError::new(ErrorCode::QuotaExhausted)),
+            Err(ReadError::RateLimited { retry_after }) => Err(AppError::rate_limited(retry_after)),
+            Err(ReadError::Busy) => Err(AppError::new(ErrorCode::ServiceBusy)),
+        }
     })?;
     Ok(ReadOutcome {
         receipt,
@@ -171,14 +187,17 @@ pub async fn read_next(
 }
 
 #[tauri::command]
-pub async fn read_next_receipt(db: State<'_, Database>) -> AppResult<ReadOutcome> {
+pub async fn read_next_receipt(
+    db: State<'_, Database>,
+    target: receipts::ReadTarget,
+) -> AppResult<ReadOutcome> {
     let key = Keyring.get()?;
     let model = receipts::settings(&db.conn(), key.is_some())?.model;
     let reader = match key {
         Some(key) => Some(Gemini::new(key, model).map_err(|_| AppError::new(ErrorCode::Offline))?),
         None => None,
     };
-    read_next(&db, reader.as_ref()).await
+    read_next(&db, reader.as_ref(), Some(&target)).await
 }
 
 #[tauri::command]
@@ -365,6 +384,31 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_receipt_in_the_queue_is_not_sent_to_ocr() {
+        use chobiyori_storage::test_support::jpeg;
+
+        let db = set_up_db();
+        consent(&db);
+        db.transaction(|tx| receipts::add_files(tx, &[("first.jpg".into(), jpeg(1))]))
+            .unwrap();
+        let first = receipts::list(&db.conn()).unwrap().remove(0);
+        let target = receipts::ReadTarget {
+            id: first.id,
+            sha256: first.attachment.sha256,
+        };
+        db.transaction(|tx| receipts::delete(tx, first.id)).unwrap();
+        db.transaction(|tx| receipts::add_files(tx, &[("new.jpg".into(), jpeg(2))]))
+            .unwrap();
+        let new = receipts::list(&db.conn()).unwrap().remove(0);
+        assert_eq!(new.id, first.id);
+
+        let fake = Fake(Mutex::new(vec![]));
+        let result = block_on(read_next(&db, Some(&fake), Some(&target))).unwrap();
+        assert!(result.receipt.is_none());
+        assert_eq!(receipts::waiting_count(&db.conn()).unwrap(), 1);
+    }
+
+    #[test]
     fn a_bundle_of_receipts_is_read_one_by_one_into_the_inbox() {
         let db = set_up_db();
         let jpeg = chobiyori_storage::test_support::jpeg;
@@ -382,13 +426,13 @@ mod tests {
         // 同意する前は送らない
         let fake = Fake(Mutex::new(vec![]));
         assert_eq!(
-            block_on(read_next(&db, Some(&fake))).unwrap_err(),
+            block_on(read_next(&db, Some(&fake), None)).unwrap_err(),
             AppError::new(ErrorCode::ConsentRequired)
         );
         consent(&db);
         // キーがなければ読まない
         assert_eq!(
-            block_on(read_next(&db, None::<&Fake>)).unwrap_err(),
+            block_on(read_next(&db, None::<&Fake>, None)).unwrap_err(),
             AppError::new(ErrorCode::NoApiKey)
         );
         let fake = Fake(Mutex::new(vec![
@@ -400,25 +444,25 @@ mod tests {
                 .replace("2160", "500")
                 .replace("1080\", \"tax\": \"80\"", "0\", \"tax\": \"0\"")),
         ]));
-        let first = block_on(read_next(&db, Some(&fake))).unwrap();
+        let first = block_on(read_next(&db, Some(&fake), None)).unwrap();
         assert_eq!(first.remaining, 2);
         assert!(first.receipt.unwrap().inbox_item_id.is_some());
         // 接続できないときは読み取り待ちのまま
         assert_eq!(
-            block_on(read_next(&db, Some(&fake))).unwrap_err(),
+            block_on(read_next(&db, Some(&fake), None)).unwrap_err(),
             AppError::new(ErrorCode::Offline)
         );
         assert_eq!(receipts::waiting_count(&db.conn()).unwrap(), 2);
         // 返事が読めないものは「読み取れなかった」にして次へ
-        let failed = block_on(read_next(&db, Some(&fake))).unwrap();
+        let failed = block_on(read_next(&db, Some(&fake), None)).unwrap();
         assert_eq!(
             failed.receipt.unwrap().error.as_deref(),
             Some("badResponse")
         );
-        let last = block_on(read_next(&db, Some(&fake))).unwrap();
+        let last = block_on(read_next(&db, Some(&fake), None)).unwrap();
         assert_eq!(last.remaining, 0);
         // 読み終えた
-        assert!(block_on(read_next(&db, Some(&fake)))
+        assert!(block_on(read_next(&db, Some(&fake), None))
             .unwrap()
             .receipt
             .is_none());
@@ -444,7 +488,7 @@ mod tests {
             }),
             Err(ReadError::RateLimited { retry_after: None }),
         ]));
-        let error = block_on(read_next(&db, Some(&fake))).unwrap_err();
+        let error = block_on(read_next(&db, Some(&fake), None)).unwrap_err();
         assert_eq!(error.code, ErrorCode::RateLimited);
         assert_eq!(error.retry_after, Some(7));
         assert_eq!(
@@ -452,7 +496,7 @@ mod tests {
             serde_json::json!(7)
         );
         // 待つ秒数が分からないときは送らない（画面が決まった時間だけ待つ）
-        let error = block_on(read_next(&db, Some(&fake))).unwrap_err();
+        let error = block_on(read_next(&db, Some(&fake), None)).unwrap_err();
         assert_eq!(error, AppError::new(ErrorCode::RateLimited));
         assert!(serde_json::to_value(&error)
             .unwrap()
@@ -474,11 +518,11 @@ mod tests {
             Err(ReadError::QuotaExhausted),
         ]));
         assert_eq!(
-            block_on(read_next(&db, Some(&fake))).unwrap_err(),
+            block_on(read_next(&db, Some(&fake), None)).unwrap_err(),
             AppError::new(ErrorCode::ModelNotFound)
         );
         assert_eq!(
-            block_on(read_next(&db, Some(&fake))).unwrap_err(),
+            block_on(read_next(&db, Some(&fake), None)).unwrap_err(),
             AppError::new(ErrorCode::QuotaExhausted)
         );
         // どちらも「読めなかった」にせず、読み取り待ちのまま残す
