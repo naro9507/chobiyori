@@ -169,6 +169,22 @@ pub(crate) fn insert_kind(
     input: &TransactionInput,
     kind: TransactionKind,
 ) -> AppResult<Transaction> {
+    insert_closing(conn, year, input, kind, false)
+}
+
+/// 決算の画面から記録する仕訳（棚卸・減価償却）を保存する。`allow_locked` なら、締めた月にも書く。
+///
+/// 月締めは、日々の取引をうっかり書き換えないための鍵。決算の仕訳は月を締めたあとで記録する
+/// ことが多く（期首の棚卸の振替は 1 月 1 日付）、そのたびに締めを外すと、後の月の締めもまとめて
+/// 外れてしまう。利用者が画面で確かめたときだけ、締めを外さずに書けるようにする。
+/// 年度を締めたあとは書けない。書いた仕訳は、ほかの取引と同じく変更履歴に残る。
+pub(crate) fn insert_closing(
+    conn: &Connection,
+    year: i64,
+    input: &TransactionInput,
+    kind: TransactionKind,
+    allow_locked: bool,
+) -> AppResult<Transaction> {
     ensure_year_open(conn, year)?;
     let valid = journal::validate(
         input,
@@ -176,7 +192,9 @@ pub(crate) fn insert_kind(
         &DbMasters::load(conn, year)?,
         &AllowedInactive::default(),
     )?;
-    ensure_date_open(conn, year, &valid.date)?;
+    if !allow_locked {
+        ensure_date_open(conn, year, &valid.date)?;
+    }
     conn.execute(
         INSERT_TRANSACTION,
         params![year, valid.date, kind, input.entry_mode, valid.memo],
@@ -191,8 +209,17 @@ pub(crate) fn insert_kind(
 /// 取引を消す。締めた月なら消さない。変更履歴に消す前の内容を残す。
 /// 決算の仕訳を作り直すときなど、ほかのモジュールからもこれを使う。
 pub(crate) fn remove(conn: &Connection, id: i64) -> AppResult<()> {
+    remove_closing(conn, id, false)
+}
+
+/// 決算の仕訳を作り直すために消す。`allow_locked` なら、締めた月の仕訳も消す（`insert_closing` と同じ）。
+pub(crate) fn remove_closing(conn: &Connection, id: i64, allow_locked: bool) -> AppResult<()> {
     let current = get(conn, id)?;
-    ensure_date_open(conn, current.fiscal_year, &current.date)?;
+    if allow_locked {
+        ensure_year_open(conn, current.fiscal_year)?;
+    } else {
+        ensure_date_open(conn, current.fiscal_year, &current.date)?;
+    }
     let has_payments: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM documents d JOIN document_payments p ON p.document_id = d.id
                         WHERE d.transaction_id = ?1)",
@@ -402,21 +429,29 @@ pub(crate) fn account_rounding(conn: &Connection, account_id: i64) -> AppResult<
 }
 
 /// 入金と売上の紐付けを保ったまま編集する。入金額の修正は同じ仕訳内の明細に反映する。
+///
+/// 減価償却の仕訳は、固定資産台帳から計算した金額と日付のままにする。金額や日付を書き換えると、
+/// 台帳は「記録済み」のまま、決算書の減価償却費の計算と帳簿の金額が合わなくなる。
+/// 直すときは、この仕訳を消して（その年の償却が候補に戻る）、決算の画面から記録し直す。
 fn update_linked_posting(
     conn: &Connection,
     current: &Transaction,
     valid: &ValidTransaction,
 ) -> AppResult<()> {
-    let (sale, invoice_payment, recurring_payment): (bool, bool, bool) = conn.query_row(
+    let (sale, invoice_payment, recurring_payment, depreciation): (bool, bool, bool, bool) = conn
+        .query_row(
         "SELECT EXISTS (SELECT 1 FROM documents WHERE transaction_id = ?1),
-                EXISTS (SELECT 1 FROM document_payments WHERE transaction_id = ?1),
-                EXISTS (SELECT 1 FROM recurring_payments WHERE transaction_id = ?1)",
+                    EXISTS (SELECT 1 FROM document_payments WHERE transaction_id = ?1),
+                    EXISTS (SELECT 1 FROM recurring_payments WHERE transaction_id = ?1),
+                    EXISTS (SELECT 1 FROM depreciation_postings WHERE transaction_id = ?1)",
         [current.id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
-    if !sale && !invoice_payment && !recurring_payment {
+    if !sale && !invoice_payment && !recurring_payment && !depreciation {
         return Ok(());
     }
+    // 売上と減価償却は、金額と日付も元の記録（請求書・固定資産台帳）で決まる
+    let fixed = sale || depreciation;
     let matches = |old: &Line, new: &journal::LineInput| {
         old.side == new.side
             && old.account_id == new.account_id
@@ -424,9 +459,9 @@ fn update_linked_posting(
             && old.sub_account_id == new.sub_account_id
             && old.tax_category == new.tax_category
             && old.is_qualified_invoice == new.is_qualified_invoice
-            && (!sale || old.amount == new.amount)
+            && (!fixed || old.amount == new.amount)
     };
-    if (sale && valid.date != current.date)
+    if (fixed && valid.date != current.date)
         || valid.lines.len() != current.lines.len()
         || !current
             .lines

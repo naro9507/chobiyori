@@ -1,6 +1,7 @@
 import { CircleCheck, Loader2, Pencil, Plus, Trash2 } from "lucide-react"
 import { type FormEvent, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { useConfirm } from "@/components/ui/confirm-dialog"
 import { Field } from "@/components/ui/field"
 import {
 	Checkbox,
@@ -19,6 +20,7 @@ import {
 	depreciationMethods,
 	type FixedAsset,
 	type FixedAssetInput,
+	isMonthLocked,
 	useDeleteFixedAsset,
 	useDepreciationYear,
 	useRecordDepreciation,
@@ -41,6 +43,7 @@ export function AssetsPanel({ fiscalYear }: { fiscalYear: number | null }) {
 	const errorMessage = useJournalErrorMessage(fiscalYear)
 	const query = useDepreciationYear(fiscalYear)
 	const record = useRecordDepreciation(fiscalYear)
+	const confirm = useConfirm()
 	const remove = useDeleteFixedAsset()
 	const [editing, setEditing] = useState<FixedAsset | "new" | null>(null)
 	const [selected, setSelected] = useState<number[]>([])
@@ -231,9 +234,25 @@ export function AssetsPanel({ fiscalYear }: { fiscalYear: number | null }) {
 			<div className="flex flex-wrap gap-2">
 				<Button
 					disabled={chosen.length === 0 || record.isPending}
-					onClick={() =>
-						record.mutate(chosen, { onSuccess: () => setSelected([]) })
-					}
+					onClick={() => {
+						const onSuccess = () => setSelected([])
+						record.mutate(chosen, {
+							onSuccess,
+							// 月を締めたあとで償却を思い出したときも、締めを外さずに記録できる
+							onError: async (error) => {
+								if (!isMonthLocked(error)) return
+								const ok = await confirm({
+									message: t("recordInLockedMonth"),
+									confirmLabel: t("recordInLockedMonthConfirm"),
+								})
+								if (ok)
+									record.mutate(
+										{ assetIds: chosen, allowLocked: true },
+										{ onSuccess }
+									)
+							},
+						})
+					}}
 				>
 					{record.isPending && (
 						<Loader2 aria-hidden="true" className="animate-spin" />

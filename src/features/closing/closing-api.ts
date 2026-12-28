@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { FilingType } from "@/features/setup/setup"
+import { isAppError } from "@/lib/errors"
 import { callCommand } from "@/lib/tauri"
 
 /** Rust 側 `db::closing` と同じ形。金額は区分の向きで正。 */
@@ -269,11 +270,24 @@ export function useDeleteFixedAsset() {
 	})
 }
 
+/**
+ * 締めた月に決算の仕訳を書こうとして止まったか。
+ * 利用者が確かめたら、`allowLocked` を付けて、締めを外さずに記録し直せる。
+ */
+export function isMonthLocked(error: unknown) {
+	return isAppError(error) && error.code === "monthLocked"
+}
+
 export function useRecordDepreciation(fiscalYear: number | null) {
 	const onSuccess = useInvalidateAll()
 	return useMutation({
-		mutationFn: (assetIds: number[]) =>
-			callCommand<number>("record_depreciation", { fiscalYear, assetIds }),
+		mutationFn: (input: number[] | { assetIds: number[]; allowLocked: true }) =>
+			callCommand<number>(
+				"record_depreciation",
+				Array.isArray(input)
+					? { fiscalYear, assetIds: input }
+					: { fiscalYear, ...input }
+			),
 		onSuccess,
 	})
 }
@@ -291,11 +305,15 @@ export function useInventory(fiscalYear: number | null) {
 export function useRecordInventory(fiscalYear: number | null) {
 	const onSuccess = useInvalidateAll()
 	return useMutation({
-		mutationFn: (closingAmount: number) =>
-			callCommand<InventoryStatus>("record_inventory", {
-				fiscalYear,
-				closingAmount,
-			}),
+		mutationFn: (
+			input: number | { closingAmount: number; allowLocked: true }
+		) =>
+			callCommand<InventoryStatus>(
+				"record_inventory",
+				typeof input === "number"
+					? { fiscalYear, closingAmount: input }
+					: { fiscalYear, ...input }
+			),
 		onSuccess,
 	})
 }

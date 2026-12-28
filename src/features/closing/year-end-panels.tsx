@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router"
 import { CircleCheck, Loader2 } from "lucide-react"
 import { type FormEvent, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { useConfirm } from "@/components/ui/confirm-dialog"
 import { Field } from "@/components/ui/field"
 import { HelpTip } from "@/components/ui/help-tip"
 import { Checkbox, Input, LabeledCheckbox } from "@/components/ui/input"
@@ -12,6 +13,7 @@ import { amountForCommand, formatAmount } from "@/lib/amount"
 import { isAppError } from "@/lib/errors"
 import {
 	type CheckItemKey,
+	isMonthLocked,
 	useCarryForward,
 	useChecklist,
 	useInventory,
@@ -26,6 +28,7 @@ export function InventoryPanel({ fiscalYear }: { fiscalYear: number | null }) {
 	const errorMessage = useJournalErrorMessage(fiscalYear)
 	const query = useInventory(fiscalYear)
 	const record = useRecordInventory(fiscalYear)
+	const confirm = useConfirm()
 	const [text, setText] = useState<string | null>(null)
 	if (!query.data) return <QueryMessage query={query} fiscalYear={fiscalYear} />
 	const data = query.data
@@ -33,7 +36,21 @@ export function InventoryPanel({ fiscalYear }: { fiscalYear: number | null }) {
 
 	const submit = (event: FormEvent) => {
 		event.preventDefault()
-		record.mutate(amountForCommand(value), { onSuccess: () => setText(null) })
+		const closingAmount = amountForCommand(value)
+		const onSuccess = () => setText(null)
+		record.mutate(closingAmount, {
+			onSuccess,
+			// 月を締めたあとで棚卸を思い出したときも、締めを外さずに記録できる
+			onError: async (error) => {
+				if (!isMonthLocked(error)) return
+				const ok = await confirm({
+					message: t("recordInLockedMonth"),
+					confirmLabel: t("recordInLockedMonthConfirm"),
+				})
+				if (ok)
+					record.mutate({ closingAmount, allowLocked: true }, { onSuccess })
+			},
+		})
 	}
 
 	return (

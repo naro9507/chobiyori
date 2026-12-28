@@ -27,6 +27,8 @@ export function useFiscalYears() {
 type YearState = {
 	/** 選んだ年度。null なら最も新しい年度 */
 	selected: number | null
+	/** 年度を選んだ暦年。年が明けたら、前の年に選んだ年度は使わない */
+	selectedIn: number | null
 	select: (year: number) => void
 }
 
@@ -35,12 +37,28 @@ export const useYearStore = create<YearState>()(
 	persist(
 		(set) => ({
 			selected: null,
-			select: (selected) => set({ selected }),
+			selectedIn: null,
+			select: (selected) =>
+				set({ selected, selectedIn: new Date().getFullYear() }),
 		}),
 		{
 			name: "dcs-fiscal-year",
 			storage: createJSONStorage(() => localStorage),
-			partialize: ({ selected }) => ({ selected }),
+			partialize: ({ selected, selectedIn }) => ({ selected, selectedIn }),
+			// 選んだ暦年を持たない前の版の保存は、いつ選んだか分からないので引き継がない
+			merge: (persisted, current) => {
+				const saved = persisted as Partial<YearState> | null | undefined
+				if (
+					typeof saved?.selected !== "number" ||
+					typeof saved.selectedIn !== "number"
+				)
+					return current
+				return {
+					...current,
+					selected: saved.selected,
+					selectedIn: saved.selectedIn,
+				}
+			},
 		}
 	)
 )
@@ -48,12 +66,17 @@ export const useYearStore = create<YearState>()(
 /**
  * いま開いている年度。サイドメニューで選んだ年度があればそれ、なければ最も新しい年度。
  * ただし、年が明ける前に翌年度へ繰り越したときは、今年の年度を開く（今年の記帳が続くため）。
+ * 前の暦年に選んだ年度は使わない。選んだ年度を覚えたままにすると、年が明けて新しい年度が
+ * できても前の年度が開き、新しい年の取引を前の年度の日付で入力してしまうため。
  * 初期設定の前は null。
  */
 export function useFiscalYear(today = new Date()) {
 	const latest = useSetupStatus().data?.fiscalYear ?? null
 	const years = useFiscalYears()
-	const selected = useYearStore((state) => state.selected)
+	const stored = useYearStore((state) => state.selected)
+	const selectedIn = useYearStore((state) => state.selectedIn)
+	const selected =
+		selectedIn !== null && selectedIn < today.getFullYear() ? null : stored
 	if (selected !== null && selected !== latest) {
 		// 選んだ年度があるか分かるまで待つ（最も新しい年度を読んでから読み直さないように）
 		if (years.isPending) return null

@@ -316,6 +316,17 @@ pub fn record_inventory(
     year: i64,
     closing_amount: i64,
 ) -> AppResult<InventoryStatus> {
+    record_inventory_with(db, year, closing_amount, false)
+}
+
+/// `record_inventory` と同じ。`allow_locked` なら、締めた月（期首の振替は 1 月、期末は 12 月）にも
+/// 仕訳を書く。締めた月で止まった（`MonthLocked`）あと、利用者が画面で確かめたときに使う。
+pub fn record_inventory_with(
+    db: &Database,
+    year: i64,
+    closing_amount: i64,
+    allow_locked: bool,
+) -> AppResult<InventoryStatus> {
     if !(0..=AMOUNT_MAX).contains(&closing_amount) {
         return Err(AppError::field(ErrorCode::OutOfRange, "closingAmount"));
     }
@@ -332,10 +343,10 @@ pub fn record_inventory(
             )
             .optional()?;
         if let Some((Some(id), _)) = previous {
-            transactions::remove(tx, id)?;
+            transactions::remove_closing(tx, id, allow_locked)?;
         }
         let entry = |date: String, memo: &str, debit: i64, credit: i64, amount: i64, kind| {
-            transactions::insert_kind(
+            transactions::insert_closing(
                 tx,
                 year,
                 &TransactionInput {
@@ -348,6 +359,7 @@ pub fn record_inventory(
                     ],
                 },
                 kind,
+                allow_locked,
             )
             .map(|t| t.id)
         };
@@ -366,7 +378,7 @@ pub fn record_inventory(
         let mut opening_id = previous.and_then(|p| p.1);
         if !status.opening_recorded {
             if let Some(id) = opening_id.take() {
-                transactions::remove(tx, id)?;
+                transactions::remove_closing(tx, id, allow_locked)?;
             }
         }
         if status.opening > 0 && opening_id.is_none() {
@@ -871,6 +883,23 @@ mod tests {
         // 入れ直すと、期末の仕訳だけ作り直す（期首の振替は 1 回だけ）
         let s = record_inventory(&db, 2026, 70_000).unwrap();
         assert_eq!(s.cost_of_sales, Some(280_000));
+        // 月を締めたあとは止まる。確かめたうえでなら、締めを外さずに作り直せる
+        crate::locks::set_month(&db, 2026, 12, true).unwrap();
+        assert_eq!(
+            record_inventory(&db, 2026, 60_000).unwrap_err().code,
+            ErrorCode::MonthLocked
+        );
+        assert_eq!(inventory(&db.conn(), 2026).unwrap().closing, Some(70_000));
+        let s = record_inventory_with(&db, 2026, 70_000, true).unwrap();
+        assert_eq!(s.cost_of_sales, Some(280_000));
+        assert!(s.recorded && s.opening_recorded);
+        assert_eq!(
+            crate::locks::status(&db.conn(), 2026)
+                .unwrap()
+                .locked_months
+                .len(),
+            12
+        );
         let conn = db.conn();
         let kinds: Vec<TransactionKind> = transactions::list(&conn, 2026, None)
             .unwrap()

@@ -77,8 +77,9 @@ pub async fn record_depreciation(
     db: State<'_, Database>,
     fiscal_year: i64,
     asset_ids: Vec<i64>,
+    allow_locked: Option<bool>,
 ) -> AppResult<usize> {
-    fixed_assets::record(&db, fiscal_year, &asset_ids)
+    fixed_assets::record_with(&db, fiscal_year, &asset_ids, allow_locked.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -94,8 +95,14 @@ pub async fn record_inventory(
     db: State<'_, Database>,
     fiscal_year: i64,
     closing_amount: i64,
+    allow_locked: Option<bool>,
 ) -> AppResult<InventoryStatus> {
-    closing::record_inventory(&db, fiscal_year, closing_amount)
+    closing::record_inventory_with(
+        &db,
+        fiscal_year,
+        closing_amount,
+        allow_locked.unwrap_or(false),
+    )
 }
 
 #[tauri::command]

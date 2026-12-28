@@ -171,7 +171,10 @@ pub fn totals(lines: &[LineInput], mode: TaxMode) -> Totals {
             continue;
         }
         let base: i64 = in_rate.iter().map(|l| l.amount()).sum();
-        let tax = if mode == TaxMode::Qualified && base > 0 {
+        // 値引きや返品だけの税率は、対象額も消費税もマイナスになる（0 に向けて切り捨てる）。
+        // 売上の仕訳は「対象額 + 消費税」を税込みの額として記帳するので、ここで消費税を
+        // 0 にすると、書類の金額と消費税の集計が合わなくなる
+        let tax = if mode == TaxMode::Qualified {
             base * rate / 100
         } else {
             0
@@ -401,6 +404,20 @@ mod tests {
             TaxMode::Qualified,
         );
         assert_eq!((t.subtotal, t.tax, t.total), (9_000, 900, 9_900));
+        // 値引きだけの税率にも消費税を付ける: 10,800 −（1,005 + 100）
+        let t = totals(
+            &[line(100, 10_000, 8), line(100, -1_005, 10)],
+            TaxMode::Qualified,
+        );
+        assert_eq!((t.subtotal, t.tax, t.total), (8_995, 700, 9_695));
+        assert_eq!(
+            t.by_rate[0],
+            RateTotal {
+                rate: 10,
+                base: -1_005,
+                tax: -100
+            }
+        );
     }
 
     #[test]

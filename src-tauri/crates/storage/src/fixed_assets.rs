@@ -378,7 +378,10 @@ pub fn for_year(conn: &Connection, year: i64) -> AppResult<DepreciationYear> {
         let Some(calc) = asset.to_asset() else {
             continue;
         };
-        let held = calc.acquired.0 <= year && calc.disposed.is_none_or(|(y, _)| y >= year);
+        let this_year = depreciation::for_year(&calc, year);
+        // 一括償却資産は手放した後も 3 年で償却し続けるので、償却が残っている年は出す
+        let held = calc.acquired.0 <= year
+            && (calc.disposed.is_none_or(|(y, _)| y >= year) || this_year.is_some());
         let transaction_id = posted.get(&asset.id).copied();
         if !held && transaction_id.is_none() {
             continue;
@@ -387,7 +390,7 @@ pub fn for_year(conn: &Connection, year: i64) -> AppResult<DepreciationYear> {
             small_asset_total += calc.cost;
         }
         assets.push(AssetYear {
-            depreciation: depreciation::for_year(&calc, year),
+            depreciation: this_year,
             transaction_id,
             asset,
         });
@@ -404,6 +407,17 @@ pub fn for_year(conn: &Connection, year: i64) -> AppResult<DepreciationYear> {
 /// 選んだ資産の、年 `year` の償却を仕訳にする。記録済み・償却のない資産は飛ばす。
 /// 経費（減価償却費）と事業主貸 / 資産の科目。日付は年末（年の途中で手放したら手放した月の末日）。
 pub fn record(db: &Database, year: i64, asset_ids: &[i64]) -> AppResult<usize> {
+    record_with(db, year, asset_ids, false)
+}
+
+/// `record` と同じ。`allow_locked` なら、締めた月（年末か、手放した月）にも仕訳を書く。
+/// 締めた月で止まった（`MonthLocked`）あと、利用者が画面で確かめたときに使う。
+pub fn record_with(
+    db: &Database,
+    year: i64,
+    asset_ids: &[i64],
+    allow_locked: bool,
+) -> AppResult<usize> {
     db.transaction(|tx| {
         ensure_year_open(tx, year)?;
         let expense = account_by_line(tx, "pl.depreciation")?;
@@ -447,7 +461,7 @@ pub fn record(db: &Database, year: i64, asset_ids: &[i64]) -> AppResult<usize> {
                 lines.push(LineInput::new(Side::Debit, drawings, d.private));
             }
             lines.push(LineInput::new(Side::Credit, asset.account_id, d.depreciation));
-            let t = transactions::insert_kind(
+            let t = transactions::insert_closing(
                 tx,
                 year,
                 &TransactionInput {
@@ -457,6 +471,7 @@ pub fn record(db: &Database, year: i64, asset_ids: &[i64]) -> AppResult<usize> {
                     lines,
                 },
                 TransactionKind::Depreciation,
+                allow_locked,
             )?;
             tx.execute(
                 "INSERT INTO depreciation_postings (asset_id, fiscal_year, transaction_id) VALUES (?1, ?2, ?3)",
@@ -561,6 +576,121 @@ pub(crate) mod tests {
             None
         );
         delete(&db.conn(), asset.id).unwrap();
+    }
+
+    #[test]
+    fn lump_sum_assets_keep_depreciating_after_they_are_disposed_of() {
+        let db = set_up_db();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO fiscal_years (year, filing_type, tax_status) VALUES (2027, 'blue65', 'exempt')",
+            [],
+        )
+        .unwrap();
+        let tools = account(&conn, "115");
+        let mut chair = pc(tools);
+        chair.method = Method::LumpSum;
+        chair.cost = 150_000;
+        chair.business_percent = 100;
+        chair.disposed_on = Some("2026-09-30".into());
+        let chair = create(&conn, &chair).unwrap();
+        // 定額法の資産は、手放した翌年には出さない
+        let mut sold = pc(tools);
+        sold.disposed_on = Some("2026-09-30".into());
+        create(&conn, &sold).unwrap();
+
+        let next = for_year(&conn, 2027).unwrap();
+        assert_eq!(next.assets.len(), 1);
+        assert_eq!(next.assets[0].asset.id, chair.id);
+        assert_eq!(next.assets[0].depreciation.unwrap().depreciation, 50_000);
+        drop(conn);
+        assert_eq!(record(&db, 2027, &[chair.id]).unwrap(), 1);
+        let conn = db.conn();
+        let tid = for_year(&conn, 2027).unwrap().assets[0]
+            .transaction_id
+            .unwrap();
+        assert_eq!(transactions::get(&conn, tid).unwrap().date, "2027-12-31");
+    }
+
+    #[test]
+    fn depreciation_can_be_recorded_in_a_locked_month_once_the_user_confirms() {
+        let db = set_up_db();
+        let tools = account(&db.conn(), "115");
+        let asset = create(&db.conn(), &pc(tools)).unwrap();
+        crate::locks::set_month(&db, 2026, 12, true).unwrap();
+        assert_eq!(
+            record(&db, 2026, &[asset.id]).unwrap_err().code,
+            ErrorCode::MonthLocked
+        );
+        assert_eq!(record_with(&db, 2026, &[asset.id], true).unwrap(), 1);
+        // 締めは外れない
+        assert_eq!(
+            crate::locks::status(&db.conn(), 2026)
+                .unwrap()
+                .locked_months
+                .len(),
+            12
+        );
+        // 年度を締めたあとは、確かめても書けない
+        let other = create(&db.conn(), &pc(tools)).unwrap();
+        crate::locks::set_year_closed(&db, 2026, true).unwrap();
+        assert_eq!(
+            record_with(&db, 2026, &[other.id], true).unwrap_err().code,
+            ErrorCode::YearClosed
+        );
+    }
+
+    #[test]
+    fn recorded_depreciation_cannot_be_rewritten_in_the_journal() {
+        let db = set_up_db();
+        let tools = account(&db.conn(), "115");
+        let asset = create(&db.conn(), &pc(tools)).unwrap();
+        record(&db, 2026, &[asset.id]).unwrap();
+        let tid = for_year(&db.conn(), 2026).unwrap().assets[0]
+            .transaction_id
+            .unwrap();
+        let posted = transactions::get(&db.conn(), tid).unwrap();
+        // 経費 27,000・事業主貸 18,000 / 資産 45,000。`shift` は経費から事業主貸へ動かす額
+        let rewrite = |date: &str, memo: &str, shift: i64| {
+            let mut lines: Vec<LineInput> = posted
+                .lines
+                .iter()
+                .map(|l| LineInput {
+                    partner_id: l.partner_id,
+                    memo: l.memo.clone(),
+                    sub_account_id: l.sub_account_id,
+                    tax_category: l.tax_category,
+                    is_qualified_invoice: l.is_qualified_invoice,
+                    ..LineInput::new(l.side, l.account_id, l.amount)
+                })
+                .collect();
+            lines[0].amount -= shift;
+            lines[1].amount += shift;
+            transactions::update(
+                &db,
+                tid,
+                &TransactionInput {
+                    date: date.into(),
+                    entry_mode: posted.entry_mode,
+                    memo: memo.into(),
+                    lines,
+                },
+            )
+        };
+        // 貸借が合っていても、金額と日付は固定資産台帳の計算のままにする
+        assert_eq!(
+            rewrite("2026-12-31", "減価償却", 1_000).unwrap_err().code,
+            ErrorCode::LinkedPosting
+        );
+        assert_eq!(
+            rewrite("2026-12-30", "減価償却", 0).unwrap_err().code,
+            ErrorCode::LinkedPosting
+        );
+        // メモは直せる
+        assert_eq!(
+            rewrite("2026-12-31", "メモだけ直す", 0).unwrap().memo,
+            "メモだけ直す"
+        );
     }
 
     #[test]
