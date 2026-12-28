@@ -713,6 +713,41 @@ pub(crate) fn unit_price(amount: i64, rate: i64, exempt: bool) -> i64 {
     (amount * 100 * 2 + (100 + rate)).div_euclid((100 + rate) * 2)
 }
 
+/// 1 枚の請求書に載せる行（税込の予定額と税率）の、税抜きの単価を決める。
+///
+/// 書類の消費税は、税率ごとに税抜きの合計へ 1 回だけ掛けて切り捨てる。行ごとに四捨五入しただけ
+/// では、請求書の合計が予定額と 1 円ずれることがある（5,000 円 → 4,545 + 454 = 4,999 円）。
+/// 請求書の残りより多い入金は記録できないので、ずれると予定額どおりの入金を記録できなくなる。
+/// そこで、税率ごとに「税抜きの合計 + 消費税 = 予定額の合計」になる税抜きの合計を探し、
+/// 行ごとの単価との差を、金額の最も大きい行に寄せる。
+///
+/// 合う額がない予定額（10% なら 11 で割って 10 余る額。1,000 円・12,000 円など）は、
+/// 税抜きの単価では表せないので、行ごとの四捨五入のままにする（発行の前に書類の画面で確かめる）。
+pub(crate) fn unit_prices(lines: &[(i64, i64)], exempt: bool) -> Vec<i64> {
+    let mut prices: Vec<i64> = lines
+        .iter()
+        .map(|&(amount, rate)| unit_price(amount, rate, exempt))
+        .collect();
+    if exempt {
+        return prices;
+    }
+    for rate in [10, 8] {
+        let in_rate: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].1 == rate).collect();
+        let Some(&largest) = in_rate.iter().max_by_key(|&&i| lines[i].0) else {
+            continue;
+        };
+        let target: i64 = in_rate.iter().map(|&i| lines[i].0).sum();
+        let base: i64 = in_rate.iter().map(|&i| prices[i]).sum();
+        // 行ごとの四捨五入のずれは 1 行につき 0.5 円までなので、行の数だけ前後を見れば足りる
+        let reach = in_rate.len() as i64;
+        let fitted = (base - reach..=base + reach).find(|&b| b + b * rate / 100 == target);
+        if let Some(fitted) = fitted {
+            prices[largest] += fitted - base;
+        }
+    }
+    prices
+}
+
 /// その月に予定のあるプランから、取引先ごとに請求書の下書きを作る。
 /// - 同じプラン・同じ月の請求書（取り消していないもの）があれば作らない
 /// - もう入金のある月（一部入金を含む）は作らない
@@ -755,17 +790,27 @@ pub fn draft_invoices(db: &Database, year: i64, month: u32) -> AppResult<DraftIn
                 [partner_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
-            let mut lines = Vec::new();
+            let mut priced = Vec::new();
             for p in &plans {
-                let rate = document_rate(tx, p.revenue_account_id)?;
-                lines.push(chobiyori_core::document::LineInput {
-                    name: format!("{}（{}月分）", p.name, month),
-                    quantity: 100,
-                    unit: String::new(),
-                    unit_price: unit_price(schedule(p).scheduled(&key), rate, exempt),
-                    tax_rate: rate,
-                });
+                priced.push((
+                    schedule(p).scheduled(&key),
+                    document_rate(tx, p.revenue_account_id)?,
+                ));
             }
+            let lines = plans
+                .iter()
+                .zip(&priced)
+                .zip(unit_prices(&priced, exempt))
+                .map(
+                    |((p, &(_, rate)), unit_price)| chobiyori_core::document::LineInput {
+                        name: format!("{}（{}月分）", p.name, month),
+                        quantity: 100,
+                        unit: String::new(),
+                        unit_price,
+                        tax_rate: rate,
+                    },
+                )
+                .collect();
             let id = super::documents::create_in(
                 tx,
                 &super::documents::DocumentInput {
@@ -1047,6 +1092,52 @@ mod tests {
         assert_eq!(unit_price(5_400, 8, false), 5_000);
         assert_eq!(unit_price(8_000, 10, true), 8_000);
         assert_eq!(unit_price(8_000, 0, false), 8_000);
+    }
+
+    #[test]
+    fn unit_prices_make_the_invoice_total_match_the_plan_amounts() {
+        // 書類の合計の計算（税率ごとに税抜きの合計へ 1 回掛けて切り捨て）
+        let total = |lines: &[(i64, i64)], prices: &[i64]| -> i64 {
+            [10, 8, 0]
+                .iter()
+                .map(|&rate| {
+                    let base: i64 = lines
+                        .iter()
+                        .zip(prices)
+                        .filter(|(l, _)| l.1 == rate)
+                        .map(|(_, p)| p)
+                        .sum();
+                    base + base * rate / 100
+                })
+                .sum()
+        };
+        // 四捨五入だけだと 4,545 + 454 = 4,999 円になる
+        assert_eq!(unit_prices(&[(5_000, 10)], false), [4_546]);
+        // 2 行の合計で合わせる（2,727 + 4,545 = 7,272 → 7,999 円。差は大きい方の行に寄せる）
+        let lines = [(3_000, 10), (5_000, 10)];
+        let prices = unit_prices(&lines, false);
+        assert_eq!(prices, [2_727, 4_546]);
+        assert_eq!(total(&lines, &prices), 8_000);
+        // 税率ごとに合わせる。対象外の行はそのまま
+        let lines = [(5_400, 8), (5_000, 10), (3_240, 8), (2_000, 0)];
+        let prices = unit_prices(&lines, false);
+        assert_eq!(prices, [5_000, 4_546, 3_000, 2_000]);
+        assert_eq!(total(&lines, &prices), 15_640);
+        // もう合っている額は変えない
+        assert_eq!(unit_prices(&[(8_000, 10)], false), [7_273]);
+        // 税抜きの単価で表せない額は、四捨五入のまま（909 + 90 = 999 円）
+        assert_eq!(unit_prices(&[(1_000, 10)], false), [909]);
+        // 免税の年度は税を足さないので、予定額のまま
+        assert_eq!(unit_prices(&lines, true), [5_400, 5_000, 3_240, 2_000]);
+        // 月謝でよくある額のほとんどは、予定額どおりの請求書になる
+        let off: Vec<i64> = (1..=60)
+            .map(|n| n * 500)
+            .filter(|&amount| {
+                let lines = [(amount, 10)];
+                total(&lines, &unit_prices(&lines, false)) != amount
+            })
+            .collect();
+        assert_eq!(off, [1_000, 6_500, 12_000, 17_500, 23_000, 28_500]);
     }
 
     #[test]

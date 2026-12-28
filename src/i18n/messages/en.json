@@ -493,7 +493,7 @@
 		"booksLocked": "Your books aren't open yet. Restart the app and enter your password.",
 		"backupInvalid": "This file can't be restored. Check the password used when the backup was made, or choose another backup.",
 		"documentIssued": "An issued document can't be changed. To correct it, press “Cancel document” and make a new one.",
-		"linkedPosting": "This entry is linked to an invoice or recurring sale. To change its accounts or partner, recreate it from the original record.",
+		"linkedPosting": "This entry is linked to an invoice, a recurring sale, or a depreciation record. To change its accounts or partner (or the amount or date of a sale or depreciation entry), delete this entry and recreate it from the original record.",
 		"hasPayments": "An invoice with recorded payments can't be canceled. Delete the payment transactions on the Transactions screen first.",
 		"saleNotRecorded": "Record the sale for this invoice first (“Record the sale”).",
 		"mailNotConfigured": "Email sending isn't set up yet. Add your address and password under “Sending email” in Settings.",
@@ -1156,6 +1156,8 @@
 		"inventoryRecorded": "Inventory is recorded in the books.",
 		"inventoryRecord": "Record inventory",
 		"inventoryRerecord": "Record again with this amount",
+		"recordInLockedMonth": "The month for this entry is closed. Record just this year-end entry without reopening the month? The entry is kept in the change history.",
+		"recordInLockedMonthConfirm": "Record without reopening",
 		"checklistHint": "Things to do at year end ({done} / {total} done). Items the books can tell are ticked automatically.",
 		"checkAuto": "(checked from the books)",
 		"check_opening": "Confirm the opening balances",
@@ -1407,7 +1409,7 @@
 		"taxStatusChanged": "Changed the consumption tax status for FY {year}"
 	},
 	"locks": {
-		"description": "Close a month once you've checked it, and its entries can't be added or changed from any screen. Closing a month also closes the months before it; reopening a month also reopens the months after it. Both are kept in the change history.",
+		"description": "Close a month once you've checked it, and its entries can't be added or changed from any screen. Closing a month also closes the months before it; reopening a month also reopens the months after it. Both are kept in the change history. Inventory and depreciation entries can still be recorded from the Year-end screen after you confirm, without reopening the month.",
 		"monthsLabel": "Months of FY {year}",
 		"month": "{month:month}",
 		"locked": "Closed",
