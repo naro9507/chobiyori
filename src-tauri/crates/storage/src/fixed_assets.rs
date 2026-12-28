@@ -11,7 +11,7 @@ use chobiyori_core::error::{AppError, AppResult, ErrorCode};
 use chobiyori_core::journal::{
     self, EntryMode, LineInput, Side, TransactionInput, TransactionKind,
 };
-use chobiyori_core::master::{self, AccountCategory, FilingType, MEMO_MAX, NAME_MAX};
+use chobiyori_core::master::{self, AccountCategory, FilingType, TaxCategory, MEMO_MAX, NAME_MAX};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -270,7 +270,12 @@ pub fn create_with_purchase(
                 entry_mode: EntryMode::Compound,
                 memo: format!("固定資産の取得（{}）", asset.name),
                 lines: vec![
-                    LineInput::new(Side::Debit, asset.account_id, asset.cost),
+                    // 資産の科目には既定の税区分がない（償却や売却の行まで課税仕入れになってしまう）ので、
+                    // 買った行にだけ課税仕入れを付ける。免税の日付なら、検証で「対象外」になる
+                    LineInput {
+                        tax_category: Some(TaxCategory::TaxablePurchase10),
+                        ..LineInput::new(Side::Debit, asset.account_id, asset.cost)
+                    },
                     LineInput::new(Side::Credit, payment, asset.cost),
                 ],
             },

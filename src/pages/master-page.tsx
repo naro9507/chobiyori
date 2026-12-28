@@ -154,6 +154,29 @@ type AccountForm = {
 	defaultTaxCategory: string
 	defaultAllocationRuleId: string
 	isPaymentAccount: boolean
+	statementLine: string
+}
+
+type PaymentLine = "bs.cash" | "bs.other_deposits" | "bs.accrued_payables"
+
+/** 口座に付けられる決算書の行（Rust 側 `accounts::PAYMENT_LINES` と同じ）。 */
+const paymentLines: Partial<Record<AccountCategory, PaymentLine[]>> = {
+	asset: ["bs.cash", "bs.other_deposits"],
+	liability: ["bs.accrued_payables"],
+}
+
+const paymentLineLabels = {
+	"bs.cash": "paymentLine_bs_cash",
+	"bs.other_deposits": "paymentLine_bs_other_deposits",
+	"bs.accrued_payables": "paymentLine_bs_accrued_payables",
+} as const
+
+/** いまの区分で選べる行だけを返す。口座でない科目や、選べない行は「なし」にする。 */
+function paymentLineOf(form: AccountForm) {
+	const lines = form.isPaymentAccount ? (paymentLines[form.category] ?? []) : []
+	return lines.some((line) => line === form.statementLine)
+		? form.statementLine
+		: ""
 }
 
 function AccountsSection() {
@@ -199,6 +222,7 @@ function AccountsSection() {
 				defaultTaxCategory: "",
 				defaultAllocationRuleId: "",
 				isPaymentAccount: false,
+				statementLine: "",
 			})}
 			toForm={(a) => ({
 				code: a.code,
@@ -209,6 +233,7 @@ function AccountsSection() {
 				defaultTaxCategory: a.defaultTaxCategory ?? "",
 				defaultAllocationRuleId: a.defaultAllocationRuleId?.toString() ?? "",
 				isPaymentAccount: a.isPaymentAccount,
+				statementLine: a.statementLine ?? "",
 			})}
 			toInput={(f) => ({
 				code: f.code,
@@ -222,6 +247,7 @@ function AccountsSection() {
 					? Number(f.defaultAllocationRuleId)
 					: null,
 				isPaymentAccount: f.isPaymentAccount,
+				statementLine: paymentLineOf(f),
 			})}
 			renderFields={(form, setForm, errorFor, editing) => (
 				<>
@@ -327,6 +353,27 @@ function AccountsSection() {
 							</p>
 						)}
 					</div>
+					{form.isPaymentAccount &&
+						!editing?.isSystem &&
+						paymentLines[form.category] && (
+							<Field
+								label={t("paymentLine")}
+								hint={t("paymentLineHint")}
+								error={errorFor("statementLine")}
+							>
+								<NativeSelect
+									value={paymentLineOf(form)}
+									onChange={(e) => setForm({ statementLine: e.target.value })}
+								>
+									<option value="">{t("paymentLine_other")}</option>
+									{paymentLines[form.category]?.map((line) => (
+										<option key={line} value={line}>
+											{t(paymentLineLabels[line])}
+										</option>
+									))}
+								</NativeSelect>
+							</Field>
+						)}
 				</>
 			)}
 		/>

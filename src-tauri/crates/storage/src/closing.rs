@@ -224,15 +224,26 @@ pub fn confirm_opening(db: &Database, year: i64, confirmed: bool) -> AppResult<O
 
 // ---- 棚卸 ----
 
-fn line_total(conn: &Connection, year: i64, line: &str, debit_normal: bool) -> AppResult<i64> {
+/// 決算書の行 `line` に入る科目の、年間の額。
+///
+/// `fallback` を渡すと、決算書の行を持たない科目（利用者が足した科目）のうち、その区分のものも数える。
+/// 決算書の金額一覧は、行のない売上・仕入の科目を売上・仕入の行に入れるので、同じ決まりにそろえる。
+fn line_total(
+    conn: &Connection,
+    year: i64,
+    line: &str,
+    fallback: Option<AccountCategory>,
+    debit_normal: bool,
+) -> AppResult<i64> {
     let (debit, credit): (i64, i64) = conn.query_row(
         "SELECT coalesce(sum(CASE WHEN l.side = 'debit' THEN l.amount END), 0),
                 coalesce(sum(CASE WHEN l.side = 'credit' THEN l.amount END), 0)
          FROM journal_lines l
          JOIN transactions t ON t.id = l.transaction_id
          JOIN accounts a ON a.id = l.account_id
-         WHERE t.fiscal_year = ?1 AND a.statement_line = ?2",
-        params![year, line],
+         WHERE t.fiscal_year = ?1
+           AND (a.statement_line = ?2 OR (a.statement_line IS NULL AND a.category = ?3))",
+        params![year, line, fallback],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     Ok(if debit_normal {
@@ -249,7 +260,13 @@ pub fn inventory(conn: &Connection, year: i64) -> AppResult<InventoryStatus> {
         .get(&inventory_account)
         .copied()
         .unwrap_or(0);
-    let purchases = line_total(conn, year, "pl.purchases", true)?;
+    let purchases = line_total(
+        conn,
+        year,
+        "pl.purchases",
+        Some(AccountCategory::Cogs),
+        true,
+    )?;
     let saved: Option<(i64, Option<i64>, Option<i64>)> = conn
         .query_row(
             "SELECT closing_amount, closing_transaction_id, opening_transaction_id FROM inventories WHERE fiscal_year = ?1",
@@ -505,17 +522,20 @@ pub struct StatementAmounts {
     pub depreciation: Vec<DepreciationRow>,
 }
 
+/// 月別の売上と仕入。決算書の行を持たない売上・仕入の科目（利用者が足した科目）も数える
+/// （決算書の金額一覧が、それらを売上・仕入の行に入れるのと同じ決まり）。
 fn monthly(conn: &Connection, year: i64) -> AppResult<Vec<MonthRow>> {
     let mut stmt = conn.prepare(
         "SELECT CAST(substr(t.date, 6, 2) AS INTEGER),
-                coalesce(sum(CASE WHEN a.statement_line = 'pl.sales' THEN
+                coalesce(sum(CASE WHEN coalesce(a.statement_line, a.category) IN ('pl.sales', 'revenue') THEN
                     CASE WHEN l.side = 'credit' THEN l.amount ELSE -l.amount END END), 0),
-                coalesce(sum(CASE WHEN a.statement_line = 'pl.purchases' THEN
+                coalesce(sum(CASE WHEN coalesce(a.statement_line, a.category) IN ('pl.purchases', 'cogs') THEN
                     CASE WHEN l.side = 'debit' THEN l.amount ELSE -l.amount END END), 0)
          FROM journal_lines l
          JOIN transactions t ON t.id = l.transaction_id
          JOIN accounts a ON a.id = l.account_id
-         WHERE t.fiscal_year = ?1 AND a.statement_line IN ('pl.sales', 'pl.purchases')
+         WHERE t.fiscal_year = ?1
+           AND coalesce(a.statement_line, a.category) IN ('pl.sales', 'revenue', 'pl.purchases', 'cogs')
          GROUP BY 1",
     )?;
     let found: HashMap<u32, (i64, i64)> = stmt
@@ -665,8 +685,8 @@ pub fn statement(conn: &Connection, year: i64) -> AppResult<StatementAmounts> {
         filing_type: info.filing_type,
         statement,
         monthly: monthly(conn, year)?,
-        personal_consumption: line_total(conn, year, "pl.personal_consumption", false)?,
-        misc_income: line_total(conn, year, "pl.misc_income", false)?,
+        personal_consumption: line_total(conn, year, "pl.personal_consumption", None, false)?,
+        misc_income: line_total(conn, year, "pl.misc_income", None, false)?,
         breakdowns: breakdowns(conn, year)?,
         depreciation,
     })

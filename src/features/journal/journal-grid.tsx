@@ -314,6 +314,9 @@ export function GridEditor({
 		if (focusOnMount) rowRef.current?.querySelector("input")?.focus()
 	}, [focusOnMount])
 	const [localError, setLocalError] = useState<AppError | null>(null)
+	// 取引先は、どちらかの行に付いていれば欄に出す（入金の取引は、貸方の行だけに付く）
+	const shownPartnerId =
+		transaction?.lines.find((l) => l.partnerId !== null)?.partnerId ?? null
 
 	const initial = (): GridForm =>
 		transaction
@@ -323,7 +326,7 @@ export function GridEditor({
 					creditId: transaction.lines[1].accountId,
 					amount: String(transaction.lines[0].amount),
 					memo: transaction.memo,
-					partnerId: transaction.lines[0].partnerId,
+					partnerId: shownPartnerId,
 				}
 			: {
 					day: "",
@@ -370,7 +373,11 @@ export function GridEditor({
 				side,
 				accountId,
 				amount,
-				partnerId: form.partnerId,
+				// 取引先を変えていなければ、行ごとの取引先をそのまま残す
+				partnerId:
+					before && form.partnerId === shownPartnerId
+						? before.partnerId
+						: form.partnerId,
 				memo: keep ? before.memo : "",
 				subAccountId: keep ? before.subAccountId : null,
 				taxCategory: keep ? before.taxCategory : null,

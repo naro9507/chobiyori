@@ -15,7 +15,7 @@ use chobiyori_core::master::{self, MEMO_MAX, NAME_MAX};
 use chobiyori_core::recurring::{self, MonthCell, PaymentStatus, PlanSchedule};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -421,6 +421,59 @@ fn invoice_payments(conn: &Connection) -> AppResult<Vec<((i64, String), i64)>> {
     Ok(result)
 }
 
+/// 請求書を全額受け取った、プランと月。
+///
+/// 請求書の合計は、予定額と違うことがある（税抜きの単価で表せない額は 1 円少なく、下書きで金額を
+/// 直すこともある）。全額を受け取った請求書の月は、入金の額が予定額に届かなくても入金済みにする。
+fn settled_by_invoice(conn: &Connection) -> AppResult<HashSet<(i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT r.plan_id, r.month, r.document_id FROM recurring_invoices r
+         JOIN documents d ON d.id = r.document_id
+         WHERE d.status NOT IN ('draft', 'canceled')
+         ORDER BY r.document_id",
+    )?;
+    let links = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut settled = HashSet::new();
+    for items in links.chunk_by(|a, b| a.2 == b.2) {
+        let d = super::documents::get(conn, items[0].2)?;
+        if d.totals.total > 0 && d.paid >= d.totals.total {
+            settled.extend(
+                items
+                    .iter()
+                    .map(|(plan_id, month, _)| (*plan_id, month.clone())),
+            );
+        }
+    }
+    Ok(settled)
+}
+
+/// その月のます。請求書を全額受け取った月は、不足があっても入金済みにする。
+fn month_cell(
+    plan: &Plan,
+    month: &str,
+    payments: &HashMap<(i64, String), (i64, i64)>,
+    settled: &HashSet<(i64, String)>,
+) -> MonthCell {
+    let key = (plan.id, month.to_string());
+    let (received, refunded) = payments.get(&key).copied().unwrap_or_default();
+    let mut cell = recurring::cell(&schedule(plan), month, received, refunded);
+    if settled.contains(&key)
+        && matches!(cell.status, PaymentStatus::Unpaid | PaymentStatus::Partial)
+    {
+        cell.status = PaymentStatus::Paid;
+        cell.shortfall = 0;
+    }
+    cell
+}
+
 fn schedule(plan: &Plan) -> PlanSchedule {
     PlanSchedule {
         amount: plan.amount,
@@ -495,13 +548,10 @@ pub fn monthly(conn: &Connection, year: i64, month: u32) -> AppResult<MonthlyLis
     }
     let key = recurring::month_key(year, month);
     let payments = payments_by_month(conn)?;
+    let settled = settled_by_invoice(conn)?;
     let mut rows: Vec<PlanMonthRow> = Vec::new();
     for p in list(conn)? {
-        let (received, refunded) = payments
-            .get(&(p.id, key.clone()))
-            .copied()
-            .unwrap_or_default();
-        let cell = recurring::cell(&schedule(&p), &key, received, refunded);
+        let cell = month_cell(&p, &key, &payments, &settled);
         if cell.status == PaymentStatus::OutOfPlan {
             continue;
         }
@@ -557,19 +607,12 @@ pub struct YearMatrix {
 /// 年間の表。その年に予定か入金のあるプランだけ。
 pub fn year_matrix(conn: &Connection, year: i64) -> AppResult<YearMatrix> {
     let payments = payments_by_month(conn)?;
+    let settled = settled_by_invoice(conn)?;
     let plans = list(conn)?
         .iter()
         .filter_map(|p| {
-            let s = schedule(p);
             let cells: Vec<MonthCell> = (1..=12)
-                .map(|m| {
-                    let key = recurring::month_key(year, m);
-                    let (received, refunded) = payments
-                        .get(&(p.id, key.clone()))
-                        .copied()
-                        .unwrap_or_default();
-                    recurring::cell(&s, &key, received, refunded)
-                })
+                .map(|m| month_cell(p, &recurring::month_key(year, m), &payments, &settled))
                 .collect();
             cells
                 .iter()

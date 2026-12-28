@@ -195,7 +195,7 @@ describe("初期設定ウィザード", () => {
 		expect(screen.getByText(notice)).toBeInTheDocument()
 
 		await user.click(
-			screen.getByRole("radio", { name: "課税事業者（2 割特例）" })
+			screen.getByRole("radio", { name: "課税事業者（2 割特例・3 割特例）" })
 		)
 		expect(screen.queryByText(notice)).not.toBeInTheDocument()
 

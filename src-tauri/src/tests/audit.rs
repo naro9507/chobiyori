@@ -9,13 +9,14 @@ use chobiyori_core::closing::OpeningRow;
 use chobiyori_core::depreciation::{self, Asset, Method};
 use chobiyori_core::document::{DocumentKind, LineInput};
 use chobiyori_core::error::ErrorCode;
+use chobiyori_core::filing::{consumption_tax, Rate, SalesAmount};
 use chobiyori_core::journal::{SimpleInput, SimpleKind};
 use chobiyori_core::master::{AccountCategory, FilingType, TaxCategory, TaxStatus};
 use chobiyori_core::recurring::PaymentStatus;
 use chobiyori_core::statement::{parse_amount, parse_date};
 use chobiyori_storage::test_support::{account, entry, pc, set_up_db};
 use chobiyori_storage::{
-    accounts, books, closing, documents, filing, fixed_assets, locks, recurring, setup,
+    accounts, books, closing, documents, filing, fixed_assets, locks, recurring, reports, setup,
     transactions, Database,
 };
 
@@ -79,6 +80,7 @@ fn accounts_added_by_the_user_count_in_monthly_totals_the_sales_book_and_invento
                     default_tax_category: None,
                     default_allocation_rule_id: None,
                     is_payment_account: false,
+                    statement_line: None,
                 },
             )
             .unwrap()
@@ -529,4 +531,159 @@ fn statement_dates_and_amounts_are_read_in_the_common_japanese_forms() {
     ] {
         assert_eq!(parse_amount(text), expected, "{text}");
     }
+}
+
+#[test]
+fn lump_sum_assets_are_written_off_in_three_years_even_after_disposal() {
+    for cost in [100_000i64, 100_001, 150_000, 199_999] {
+        for disposed in [None, Some((2026, 9))] {
+            let asset = Asset {
+                cost,
+                acquired: (2026, 7),
+                method: Method::LumpSum,
+                useful_life: 0,
+                business_percent: 100,
+                book_value_year: 2026,
+                book_value: cost,
+                disposed,
+            };
+            depreciation::validate(&asset).unwrap();
+            let years = depreciation::schedule(&asset, 2035);
+            assert_eq!(years.len(), 3, "{cost}");
+            assert_eq!(
+                years.iter().map(|y| y.depreciation).sum::<i64>(),
+                cost,
+                "{cost}"
+            );
+            assert_eq!(years[2].closing_book_value, 0, "{cost}");
+        }
+    }
+}
+
+#[test]
+fn simplified_tax_with_two_business_categories_matches_a_hand_calculation() {
+    // 第 5 種（みなし仕入率 50%）の 10% 売上と、第 2 種（80%）の軽減 8% 売上
+    let sales = [
+        SalesAmount {
+            rate: Rate::Standard10,
+            category: 5,
+            tax_included: 3_300_000,
+        },
+        SalesAmount {
+            rate: Rate::Reduced8,
+            category: 2,
+            tax_included: 1_080_000,
+        },
+    ];
+    let tax = consumption_tax(2026, &sales);
+    // 3,000,000 × 7.8% = 234,000。1,000,000 × 6.24% = 62,400
+    assert_eq!(tax.national_tax, 296_400);
+    // 234,000 × 50% + 62,400 × 80% = 166,920
+    assert_eq!(tax.simplified.deductible, 166_920);
+    // 129,480 → 129,400。地方 129,400 × 22/78 → 36,400
+    assert_eq!(tax.simplified.total, 165_800);
+}
+
+#[test]
+fn ledgers_the_trial_balance_and_partner_ledgers_agree_for_every_account_and_period() {
+    let db = chobiyori_storage::test_support::books();
+    let (cash, receivable) = pair(&db, "101", "106");
+    let (sales, _) = pair(&db, "401", "101");
+    db.conn()
+        .execute(
+            "INSERT INTO partners (id, code, name_ja, is_customer)
+             VALUES (1, '1', 'Client A', 1), (2, '2', 'Client B', 1)",
+            [],
+        )
+        .unwrap();
+    let credit_sale = |date: &str, partner: i64, amount: i64| {
+        let mut input = entry(date, receivable, sales, amount);
+        for line in &mut input.lines {
+            line.partner_id = Some(partner);
+        }
+        transactions::create(&db, 2026, &input).unwrap();
+    };
+    credit_sale("2026-01-20", 1, 30_000);
+    credit_sale("2026-03-10", 2, 50_000);
+    credit_sale("2026-04-02", 1, 20_000);
+    let mut paid = entry("2026-04-25", cash, receivable, 30_000);
+    paid.lines[1].partner_id = Some(1);
+    transactions::create(&db, 2026, &paid).unwrap();
+
+    let conn = db.conn();
+    let all = accounts::list(&conn).unwrap();
+    for (from, to) in [(1u32, 12u32), (1, 2), (3, 3), (2, 4), (5, 12)] {
+        let tb = reports::trial_balance(&conn, 2026, from, to).unwrap();
+        assert!(tb.balanced, "{from}-{to}");
+        for a in &all {
+            let ledger = books::ledger(&conn, 2026, from, to, a.id).unwrap();
+            let row = tb.rows.iter().find(|r| r.account_id == a.id);
+            assert_eq!(
+                (ledger.brought_forward, ledger.closing_balance),
+                row.map_or((0, 0), |r| (r.brought_forward, r.balance)),
+                "{} {from}-{to}",
+                a.code
+            );
+        }
+        let by_partner: i64 = books::partner_ledgers(&conn, 2026, from, to, receivable)
+            .unwrap()
+            .iter()
+            .map(|p| p.ledger.closing_balance)
+            .sum();
+        assert_eq!(
+            by_partner,
+            books::ledger(&conn, 2026, from, to, receivable)
+                .unwrap()
+                .closing_balance,
+            "{from}-{to}"
+        );
+    }
+}
+
+#[test]
+fn a_loss_year_with_a_loan_and_owner_money_carries_forward_in_balance() {
+    let db = set_up_db();
+    let (cash, capital) = pair(&db, "101", "302");
+    let (loan, contributions) = pair(&db, "203", "301");
+    let (supplies, _) = pair(&db, "610", "101");
+    closing::save_opening(
+        &db,
+        2026,
+        &[
+            opening(cash, 100_000),
+            opening(loan, 30_000),
+            opening(capital, 70_000),
+        ],
+    )
+    .unwrap();
+    closing::confirm_opening(&db, 2026, true).unwrap();
+    // 私用のお金で払った経費 150,000 と、借入金の返済 10,000
+    transactions::create(
+        &db,
+        2026,
+        &entry("2026-05-01", supplies, contributions, 150_000),
+    )
+    .unwrap();
+    transactions::create(&db, 2026, &entry("2026-06-01", loan, cash, 10_000)).unwrap();
+    {
+        let conn = db.conn();
+        let st = closing::statement(&conn, 2026).unwrap().statement;
+        assert!(st.issues.is_empty(), "{:?}", st.issues);
+        assert_eq!(
+            (st.income_before_deduction, st.deduction, st.income),
+            (-150_000, 0, -150_000)
+        );
+        assert_eq!(st.asset_total.closing, 90_000);
+        assert_eq!(st.liability_total.closing, 90_000);
+    }
+    // 翌期首の元入金 = 70,000 − 150,000 + 事業主借 150,000
+    let carried = closing::carry_forward(&db, 2026, false).unwrap();
+    assert_eq!(carried.capital, 70_000);
+    let conn = db.conn();
+    let next = closing::opening(&conn, 2027).unwrap();
+    assert!(next.totals.balanced && !next.previous_closing_mismatch);
+    assert_eq!(
+        (next.totals.assets, next.totals.liabilities_and_capital),
+        (90_000, 90_000)
+    );
 }

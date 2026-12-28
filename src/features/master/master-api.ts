@@ -58,6 +58,8 @@ export type AccountInput = {
 	defaultTaxCategory: TaxCategory | null
 	defaultAllocationRuleId: number | null
 	isPaymentAccount: boolean
+	/** 口座の決算書の行。空なら行なし（「そのほか」に入る） */
+	statementLine?: string
 }
 
 export type SubAccount = MasterRecord & { accountId: number; kana: string }
