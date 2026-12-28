@@ -1,6 +1,6 @@
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
 import { mockIPC } from "@tauri-apps/api/mocks"
-import { render, screen, within } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AppProviders } from "@/app/providers"
@@ -168,7 +168,7 @@ function renderPage() {
 
 beforeEach(() => {
 	useSettingsStore.setState({ locale: "ja", theme: "light" })
-	useYearStore.setState({ selected: null })
+	useYearStore.setState({ selected: null, selectedIn: null })
 	opening = {
 		fiscalYear: 2026,
 		rows: [],
@@ -387,6 +387,80 @@ it("年度を切り替えると前の年度の未保存の棚卸高を引き継�
 		fiscalYear: 2027,
 		closingAmount: 9000,
 	})
+})
+
+it("締めた月で止まった棚卸は、確かめれば締めたまま記録できる", async () => {
+	const base = ipc.getMockImplementation()
+	ipc.mockImplementation(
+		async (command: string, args?: Record<string, unknown>) =>
+			command === "record_inventory" && !args?.allowLocked
+				? Promise.reject({ code: "monthLocked", field: "date" })
+				: base?.(command, args)
+	)
+	const user = userEvent.setup()
+	renderPage()
+	await user.click(await screen.findByRole("tab", { name: "棚卸" }))
+	await user.type(
+		await screen.findByRole("textbox", { name: "年末の棚卸高" }),
+		"1200"
+	)
+	await user.click(screen.getByRole("button", { name: "棚卸を記録する" }))
+	await user.click(
+		await screen.findByRole("button", { name: "締めたまま記録する" })
+	)
+	await waitFor(() =>
+		expect(ipc).toHaveBeenCalledWith("record_inventory", {
+			fiscalYear: 2026,
+			closingAmount: 1200,
+			allowLocked: true,
+		})
+	)
+	// 月の締めは外さない
+	expect(ipc).not.toHaveBeenCalledWith("set_month_lock", expect.anything())
+})
+
+it("前の暦年に選んだ年度は、年が明けたら使わない", async () => {
+	const base = ipc.getMockImplementation()
+	ipc.mockImplementation(
+		async (command: string, args?: Record<string, unknown>) =>
+			command === "setup_status"
+				? { completed: true, fiscalYear: 2027 }
+				: base?.(command, args)
+	)
+	vi.useFakeTimers({ toFake: ["Date"] })
+	try {
+		vi.setSystemTime(new Date(2027, 0, 5))
+		// 2026 年のうちに 2026 年度を選んでいた
+		useYearStore.setState({ selected: 2026, selectedIn: 2026 })
+		renderPage()
+		expect(
+			await screen.findByRole("combobox", { name: "見る年度" })
+		).toHaveValue("2027")
+	} finally {
+		vi.useRealTimers()
+	}
+})
+
+it("今年選んだ年度は、そのまま開く", async () => {
+	const base = ipc.getMockImplementation()
+	ipc.mockImplementation(
+		async (command: string, args?: Record<string, unknown>) =>
+			command === "setup_status"
+				? { completed: true, fiscalYear: 2027 }
+				: base?.(command, args)
+	)
+	vi.useFakeTimers({ toFake: ["Date"] })
+	try {
+		vi.setSystemTime(new Date(2027, 1, 10))
+		// 2027 年になってから、決算のために 2026 年度を選んだ
+		useYearStore.setState({ selected: 2026, selectedIn: 2027 })
+		renderPage()
+		expect(
+			await screen.findByRole("combobox", { name: "見る年度" })
+		).toHaveValue("2026")
+	} finally {
+		vi.useRealTimers()
+	}
 })
 
 it("読めない残高はその場で直すまで保存も確定もできない", async () => {

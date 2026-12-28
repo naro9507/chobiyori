@@ -3,7 +3,9 @@
 //! 画面ごとの数字が同じ仕訳から出ているか（損益計算書・月別の金額・帳簿・消費税）と、
 //! 1 年分をつけて決算し、翌年へ繰り越すまでの流れを、手で計算した値と突き合わせる。
 
-use crate::export::{csv, labels::Locale, report::Names};
+use crate::export::{
+    self, csv, labels::Locale, report::Names, ExportFormat, ExportRequest, ExportTarget,
+};
 use crate::import::journal_csv;
 use chobiyori_core::closing::OpeningRow;
 use chobiyori_core::depreciation::{self, Asset, Method};
@@ -685,5 +687,97 @@ fn a_loss_year_with_a_loan_and_owner_money_carries_forward_in_balance() {
     assert_eq!(
         (next.totals.assets, next.totals.liabilities_and_capital),
         (90_000, 90_000)
+    );
+}
+
+#[test]
+fn every_book_exports_as_csv_and_pdf_even_with_awkward_content() {
+    let db = chobiyori_storage::test_support::books();
+    let (cash, supplies) = pair(&db, "101", "610");
+    let (sales, _) = pair(&db, "401", "101");
+    // ページをまたぐ件数、長い摘要、フォントにない文字、桁の多い金額
+    for day in 1..=28 {
+        for n in 0..20 {
+            let mut input = entry(&format!("2026-06-{day:02}"), supplies, cash, 100 + n);
+            input.memo = format!("消耗品 {day}-{n}");
+            transactions::create(&db, 2026, &input).unwrap();
+        }
+    }
+    let mut long = entry("2026-07-01", supplies, cash, 1_200);
+    long.memo = "長い摘要のテスト".repeat(10);
+    transactions::create(&db, 2026, &long).unwrap();
+    let mut emoji = entry("2026-07-02", supplies, cash, 980);
+    emoji.memo = "🍣 寿司 ＆ café <b>".into();
+    transactions::create(&db, 2026, &emoji).unwrap();
+    transactions::create(
+        &db,
+        2026,
+        &entry("2026-07-03", cash, sales, 999_999_999_999),
+    )
+    .unwrap();
+
+    let conn = db.conn();
+    let targets = [
+        ExportTarget::Journal,
+        ExportTarget::Ledger { account_id: cash },
+        ExportTarget::AllLedgers,
+        ExportTarget::BookHistory,
+        ExportTarget::CashBook { account_id: cash },
+        ExportTarget::ExpenseBook,
+        ExportTarget::SalesBook,
+        ExportTarget::TrialBalance,
+        ExportTarget::Statement,
+    ];
+    for target in &targets {
+        for locale in [Locale::Ja, Locale::En] {
+            for (from_month, to_month) in [(1, 12), (6, 6), (12, 12)] {
+                for format in [ExportFormat::Csv, ExportFormat::Pdf] {
+                    let request = ExportRequest {
+                        target: *target,
+                        format,
+                        encoding: csv::Encoding::Utf8,
+                        locale,
+                        fiscal_year: 2026,
+                        from_month,
+                        to_month,
+                        search: None,
+                    };
+                    let context = format!("{request:?}");
+                    let file = match export::build(&conn, &request) {
+                        Ok(file) => file,
+                        // 変更履歴は CSV だけ
+                        Err(error) => {
+                            assert!(
+                                matches!(target, ExportTarget::BookHistory)
+                                    && format == ExportFormat::Pdf,
+                                "{context}: {error:?}"
+                            );
+                            continue;
+                        }
+                    };
+                    assert!(!file.name.is_empty(), "{context}");
+                    if format == ExportFormat::Pdf {
+                        assert!(file.bytes.starts_with(b"%PDF"), "{context}");
+                    } else {
+                        assert!(file.bytes.starts_with(b"\xEF\xBB\xBF"), "{context}");
+                    }
+                }
+            }
+        }
+    }
+    // Shift_JIS にできない文字があれば、壊れたファイルを作らずに知らせる
+    let request = ExportRequest {
+        target: ExportTarget::Journal,
+        format: ExportFormat::Csv,
+        encoding: csv::Encoding::ShiftJis,
+        locale: Locale::Ja,
+        fiscal_year: 2026,
+        from_month: 1,
+        to_month: 12,
+        search: None,
+    };
+    assert_eq!(
+        export::build(&conn, &request).unwrap_err().code,
+        ErrorCode::Unencodable
     );
 }
