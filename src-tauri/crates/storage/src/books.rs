@@ -218,7 +218,11 @@ pub fn sales_book(
 ) -> AppResult<Vec<Ledger>> {
     let sales: Vec<Account> = accounts::list(conn)?
         .into_iter()
-        .filter(|a| a.statement_line.as_deref() == Some("pl.sales"))
+        // 決算書の行を持たない売上の科目（利用者が足した科目）も、決算書では売上の行に入る
+        .filter(|a| match a.statement_line.as_deref() {
+            Some(line) => line == "pl.sales",
+            None => a.category == AccountCategory::Revenue,
+        })
         .collect();
     non_empty(ledgers_for(conn, year, from_month, to_month, &sales)?)
 }

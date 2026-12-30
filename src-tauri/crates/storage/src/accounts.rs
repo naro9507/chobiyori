@@ -42,6 +42,36 @@ pub struct AccountInput {
     pub default_allocation_rule_id: Option<i64>,
     #[serde(default)]
     pub is_payment_account: bool,
+    /// 口座の、決算書（貸借対照表）での行。利用者が足す口座に付ける（`PAYMENT_LINES`）。
+    /// 省くと、いまの行のまま（新しい科目は行なし）。空の文字列なら行をなくす。
+    #[serde(default)]
+    pub statement_line: Option<String>,
+}
+
+/// 利用者が足した口座に付けられる決算書の行。標準の科目と同じ行に合算される
+/// （付けなければ「そのほかの資産・負債」に入る）。
+pub const PAYMENT_LINES: &[(AccountCategory, &str)] = &[
+    (AccountCategory::Asset, "bs.cash"),
+    (AccountCategory::Asset, "bs.other_deposits"),
+    (AccountCategory::Liability, "bs.accrued_payables"),
+];
+
+/// 入力で選んだ決算書の行。`None` は「変えない」、`Some(None)` は「行なし」。
+fn chosen_line(input: &AccountInput) -> AppResult<Option<Option<String>>> {
+    let Some(line) = input.statement_line.as_deref().map(str::trim) else {
+        return Ok(None);
+    };
+    if line.is_empty() {
+        return Ok(Some(None));
+    }
+    let allowed = input.is_payment_account
+        && PAYMENT_LINES
+            .iter()
+            .any(|(category, allowed)| *category == input.category && *allowed == line);
+    if !allowed {
+        return Err(AppError::field(ErrorCode::InvalidFormat, "statementLine"));
+    }
+    Ok(Some(Some(line.to_string())))
 }
 
 struct Valid {
@@ -137,10 +167,11 @@ fn ensure_rule_exists(conn: &Connection, rule_id: Option<i64>) -> AppResult<()> 
 
 pub fn create(conn: &Connection, input: &AccountInput) -> AppResult<Account> {
     let v = validate(input)?;
+    let line = chosen_line(input)?.flatten();
     ensure_rule_exists(conn, input.default_allocation_rule_id)?;
     conn.execute(
-        "INSERT INTO accounts (code, name_ja, name_en, kana, category, default_tax_category, default_allocation_rule_id, is_payment_account, sort)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT coalesce(max(sort), 0) + 10 FROM accounts WHERE category = ?5))",
+        "INSERT INTO accounts (code, name_ja, name_en, kana, category, default_tax_category, default_allocation_rule_id, is_payment_account, statement_line, sort)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, (SELECT coalesce(max(sort), 0) + 10 FROM accounts WHERE category = ?5))",
         params![
             v.code,
             v.name_ja,
@@ -149,7 +180,8 @@ pub fn create(conn: &Connection, input: &AccountInput) -> AppResult<Account> {
             input.category,
             input.default_tax_category,
             input.default_allocation_rule_id,
-            flag(input.is_payment_account)
+            flag(input.is_payment_account),
+            line
         ],
     )?;
     get(conn, conn.last_insert_rowid())
@@ -167,10 +199,17 @@ pub fn update(conn: &Connection, id: i64, input: &AccountInput) -> AppResult<Acc
             return Err(AppError::field(ErrorCode::InUse, "category"));
         }
     }
+    // 標準の科目の決算書の行は変えない
+    let line = if current.is_system {
+        None
+    } else {
+        chosen_line(input)?
+    };
     ensure_rule_exists(conn, input.default_allocation_rule_id)?;
     conn.execute(
         "UPDATE accounts SET code = ?2, name_ja = ?3, name_en = ?4, kana = ?5, category = ?6,
-                default_tax_category = ?7, default_allocation_rule_id = ?8, is_payment_account = ?9
+                default_tax_category = ?7, default_allocation_rule_id = ?8, is_payment_account = ?9,
+                statement_line = CASE WHEN ?10 THEN ?11 ELSE statement_line END
          WHERE id = ?1",
         params![
             id,
@@ -181,7 +220,9 @@ pub fn update(conn: &Connection, id: i64, input: &AccountInput) -> AppResult<Acc
             input.category,
             input.default_tax_category,
             input.default_allocation_rule_id,
-            flag(input.is_payment_account)
+            flag(input.is_payment_account),
+            line.is_some(),
+            line.flatten()
         ],
     )?;
     get(conn, id)
@@ -228,7 +269,57 @@ mod tests {
             default_tax_category: Some(TaxCategory::TaxablePurchase10),
             default_allocation_rule_id: None,
             is_payment_account: false,
+            statement_line: None,
         }
+    }
+
+    #[test]
+    fn payment_accounts_added_later_can_join_a_statement_row() {
+        let db = set_up_db();
+        let conn = db.conn();
+        let mut bank = input("120", "ネット銀行");
+        bank.category = AccountCategory::Asset;
+        bank.default_tax_category = None;
+        bank.is_payment_account = true;
+        bank.statement_line = Some("bs.other_deposits".into());
+        let created = create(&conn, &bank).unwrap();
+        assert_eq!(created.statement_line.as_deref(), Some("bs.other_deposits"));
+        // 省けば、そのまま
+        bank.statement_line = None;
+        let kept = update(&conn, created.id, &bank).unwrap();
+        assert_eq!(kept.statement_line.as_deref(), Some("bs.other_deposits"));
+        // 空ならなくす
+        bank.statement_line = Some(String::new());
+        assert_eq!(
+            update(&conn, created.id, &bank).unwrap().statement_line,
+            None
+        );
+        // 区分に合わない行、口座でない科目の行は付けられない
+        bank.statement_line = Some("bs.accrued_payables".into());
+        assert_eq!(
+            update(&conn, created.id, &bank).unwrap_err(),
+            AppError::field(ErrorCode::InvalidFormat, "statementLine")
+        );
+        let mut expense = input("621", "研修費");
+        expense.statement_line = Some("bs.cash".into());
+        assert_eq!(
+            create(&conn, &expense).unwrap_err(),
+            AppError::field(ErrorCode::InvalidFormat, "statementLine")
+        );
+        // 標準の科目の行は変わらない
+        let cash = find(&conn, "101");
+        let mut renamed = input("101", "現金");
+        renamed.category = AccountCategory::Asset;
+        renamed.default_tax_category = None;
+        renamed.is_payment_account = true;
+        renamed.statement_line = Some("bs.other_deposits".into());
+        assert_eq!(
+            update(&conn, cash.id, &renamed)
+                .unwrap()
+                .statement_line
+                .as_deref(),
+            Some("bs.cash")
+        );
     }
 
     fn find(conn: &Connection, code: &str) -> Account {

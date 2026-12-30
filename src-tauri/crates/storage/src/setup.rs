@@ -160,7 +160,7 @@ fn validate_year(year: i64) -> AppResult<i64> {
     }
 }
 
-/// 暦の年 `year` の年度がなく、その前の年が最も新しい年度なら、`year` の年度を作る
+/// 最も新しい年度が暦の年 `year` より前なら、`year` の年度を作る
 /// （申告区分と消費税の扱いは前の年と同じ）。前の年の申告が終わる前の 1 月から、新しい年の分を記録できるようにする。
 /// 期首残高は入れない。前の年の決算が済んだら「年度の繰越」で入れる（作っただけの年度には上書きの確認なしで入る）。
 /// 作ったら true。
@@ -178,7 +178,9 @@ pub fn start_calendar_year(conn: &Connection, year: i64) -> AppResult<bool> {
         |row| row.get(0),
     )?;
     match latest {
-        Some((latest, filing_type, tax_status)) if has_profile && latest + 1 == year => {
+        // 1 年以上開かなかったあとも、今年の取引を記録できるようにする（間の年度は、
+        // 前の年から繰り越すと作られる）
+        Some((latest, filing_type, tax_status)) if has_profile && latest < year => {
             conn.execute(
                 "INSERT INTO fiscal_years (year, filing_type, tax_status) VALUES (?1, ?2, ?3)",
                 params![year, filing_type, tax_status],
@@ -448,9 +450,9 @@ pub(crate) mod tests {
         let db = set_up_db();
         let conn = db.conn();
         let latest = status(&conn).unwrap().fiscal_year.unwrap();
-        // 同じ年・2 年先の年は作らない
+        // 同じ年・前の年は作らない
         assert!(!start_calendar_year(&conn, latest).unwrap());
-        assert!(!start_calendar_year(&conn, latest + 2).unwrap());
+        assert!(!start_calendar_year(&conn, latest - 1).unwrap());
         assert!(start_calendar_year(&conn, latest + 1).unwrap());
         let years = fiscal_years(&conn).unwrap();
         assert_eq!(years[0].year, latest + 1);
@@ -458,6 +460,9 @@ pub(crate) mod tests {
         assert_eq!(years[0].tax_status, years[1].tax_status);
         // 2 回目は何もしない
         assert!(!start_calendar_year(&conn, latest + 1).unwrap());
+        // 1 年以上あいても、今年の年度を作る
+        assert!(start_calendar_year(&conn, latest + 3).unwrap());
+        assert_eq!(fiscal_years(&conn).unwrap()[0].year, latest + 3);
         drop(conn);
         // 作っただけの年度には、前の年から上書きの確認なしで繰り越せる
         crate::closing::carry_forward(&db, latest, false).unwrap();

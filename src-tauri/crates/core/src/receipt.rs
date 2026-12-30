@@ -296,7 +296,26 @@ pub fn parse_reading(text: &str) -> Option<(ReceiptReading, bool)> {
     };
     // 登録番号らしいものが書いてあるのに形が違う
     let bad_invoice = !invoice_text.is_empty() && reading.invoice_no.is_none();
+    let mut reading = reading;
+    tax_included_parts(&mut reading);
     Some((reading, bad_invoice))
+}
+
+/// 外税のレシートは、税率ごとの対象額を税抜きで印字している。読み取りが税抜きのまま返したとき
+/// （対象額の合計 + 消費税の合計 = 支払った合計）は、対象額を税込みに直す。
+/// 直さないと検算が合わず、軽減税率の内訳も仕訳に使えない（全額が科目の既定の税率になる）。
+fn tax_included_parts(reading: &mut ReceiptReading) {
+    let Some(total) = reading.total else { return };
+    let Some(taxes) = reading.tax_parts.iter().map(|p| p.tax).sum::<Option<i64>>() else {
+        return;
+    };
+    let amounts: i64 = reading.tax_parts.iter().map(|p| p.amount).sum();
+    let paid = |sum: i64| sum == total || sum == total + reading.points;
+    if taxes > 0 && !paid(amounts) && paid(amounts + taxes) {
+        for part in &mut reading.tax_parts {
+            part.amount += part.tax.unwrap_or(0);
+        }
+    }
 }
 
 /// 自己検算。`today` は `YYYY-MM-DD`。
@@ -423,6 +442,29 @@ mod tests {
         ],
         "payment": "card"
     }"#;
+
+    #[test]
+    fn tax_exclusive_parts_are_turned_into_tax_included_amounts() {
+        // 外税: 8% 対象 1,000 + 税 80、10% 対象 500 + 税 50、合計 1,630
+        let (r, _) = parse_reading(
+            r#"{"date": "2026-03-05", "total": "1,630", "merchant": "スーパー",
+                "taxParts": [
+                    {"rate": 8, "amount": "1,000", "tax": "80"},
+                    {"rate": 10, "amount": "500", "tax": "50"}
+                ],
+                "payment": "cash"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r.tax_parts.iter().map(|p| p.amount).collect::<Vec<_>>(),
+            [1_080, 550]
+        );
+        assert!(checks(&r, false, "2026-03-06").is_empty());
+        assert_eq!(reduced_amount(&r), 1_080);
+        // 税込みで印字してあるレシートは変えない
+        let (r, _) = parse_reading(GOOD).unwrap();
+        assert_eq!(r.tax_parts[0].amount, 2_160);
+    }
 
     #[test]
     fn reads_japanese_dates_amounts_and_invoice_numbers() {

@@ -695,6 +695,42 @@ describe("仕訳グリッド", () => {
 		)
 	})
 
+	it("取引先が貸方の行だけにある取引を直しても、取引先は残る", async () => {
+		const user = userEvent.setup()
+		// 受信箱で入金を確定した取引: 普通預金 / 売上高（取引先は売上の行だけ）
+		const deposit: Transaction = {
+			...single,
+			id: 12,
+			memo: "入金",
+			lines: [
+				{ ...single.lines[0], accountId: 2 },
+				{ ...single.lines[1], accountId: 4, partnerId: 21 },
+			],
+		}
+		transactions = [deposit]
+		renderPage()
+		await user.click(await screen.findByRole("tab", { name: "仕訳グリッド" }))
+		await user.click(screen.getByRole("tab", { name: "3月" }))
+
+		const table = await screen.findByRole("table", { name: "2026年3月の仕訳" })
+		await user.click(
+			await within(table).findByRole("button", {
+				name: "2026-03-05 の仕訳を変更",
+			})
+		)
+		await user.click(within(table).getByRole("button", { name: "保存" }))
+
+		expect(ipc).toHaveBeenCalledWith("update_transaction", {
+			id: 12,
+			input: expect.objectContaining({
+				lines: [
+					expect.objectContaining({ side: "debit", partnerId: null }),
+					expect.objectContaining({ side: "credit", partnerId: 21 }),
+				],
+			}),
+		})
+	})
+
 	it("複合仕訳の変更は、複合仕訳の画面で行う", async () => {
 		const user = userEvent.setup()
 		transactions = [compound]
