@@ -59,6 +59,19 @@ chobiyori/
 - 色は `styles/globals.css` の CSS 変数で定義し、画面ではトークン名（`bg-card` など）を使う。
 - 依存や GitHub Actions を足すときは、`docs/DEVELOPMENT.md` の「依存の安全」に従う（公開から 7 日待つ、Actions はコミットハッシュで指定する）。
 
+## 開発の進め方
+
+- 作業には [pstack](https://github.com/cursor/plugins/tree/main/pstack) を使う。入口は `poteto-mode`（Claude Code では `/pstack:poteto-mode`）。Claude Code での入れ方は [CLAUDE.md](./CLAUDE.md) と `scripts/setup-pstack.sh` を参照。
+
+## PR のスクリーンショットと動画
+
+PR には必ず、スクリーンショットと動作説明動画（変更が動いている様子を撮った短い動画）をつける。画面が変わらない PR でも、変更が効いていることがわかるもの（端末での実行の様子など）を撮る。
+
+- 画面は `pnpm dev:mock`（偽の帳簿）で開いて撮る。実際の帳簿・個人情報・API キーを写さない。
+- ブラウザで PR に直接ファイルを貼れるときは、本文の「画面で見る変更」に貼る。
+- 画像や動画はリポジトリにコミットしない（履歴が増えるため）。
+- 動画は 1 分以内、GIF は 5 MB 以内を目安にする。何を操作しているかを本文に 1〜2 文で添える。
+
 ## 注意事項
 
 - 税法に関する正確性は税理士に確認

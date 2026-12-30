@@ -1,4 +1,7 @@
 {
+  "enabledPlugins": {
+    "meiseki@bamboo-nova-ja-tools": true
+  },
   "extraKnownMarketplaces": {
     "bamboo-nova-ja-tools": {
       "source": {
@@ -6,8 +9,5 @@
         "repo": "bamboo-nova/meiseki"
       }
     }
-  },
-  "enabledPlugins": {
-    "meiseki@bamboo-nova-ja-tools": true
   }
 }
