@@ -19,12 +19,7 @@ export const simpleKinds = [
 export type SimpleKind = (typeof simpleKinds)[number]
 
 export type EntryMode =
-	| "simple"
-	| "grid"
-	| "compound"
-	| "import"
-	| "receipt"
-	| "card"
+	"simple" | "grid" | "compound" | "import" | "receipt" | "card"
 
 /** Rust 側 `db::transactions::Line` と同じ形。 */
 export type JournalLine = {

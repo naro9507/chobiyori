@@ -14,13 +14,7 @@ export type DocumentKind = (typeof documentKinds)[number]
 
 export type DocumentStatus = "draft" | "issued" | "sent" | "paid" | "canceled"
 export type DisplayStatus =
-	| "draft"
-	| "issued"
-	| "sent"
-	| "partlyPaid"
-	| "paid"
-	| "overdue"
-	| "canceled"
+	"draft" | "issued" | "sent" | "partlyPaid" | "paid" | "overdue" | "canceled"
 export type TaxMode = "qualified" | "simple"
 
 /** 明細。数量は 100 倍した整数（1.5 → 150）。単価は税抜き。 */
