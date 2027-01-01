@@ -205,7 +205,7 @@ impl From<rusqlite::Error> for AppError {
     fn from(error: rusqlite::Error) -> Self {
         use rusqlite::ffi;
         if let rusqlite::Error::SqliteFailure(failure, _) = &error {
-            match failure.extended_code {
+            match failure.extended_code.get() {
                 ffi::SQLITE_CONSTRAINT_UNIQUE | ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
                     return AppError::field(ErrorCode::DuplicateCode, "code");
                 }

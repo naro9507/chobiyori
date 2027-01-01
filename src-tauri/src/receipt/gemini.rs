@@ -21,7 +21,7 @@ impl Gemini {
     pub fn new(key: String, model: String) -> Result<Self, ReadError> {
         // TLS の暗号の実装（ring）を、まだ決まっていなければ決める（自動アップデートと同じ）
         if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = crate::tls_provider::ring_provider().install_default();
         }
         let client = reqwest::Client::builder()
             // 混んでいるときは 1 枚に 1 分以上かかる（2026-11 の実測で 35〜85 秒）。

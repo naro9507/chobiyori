@@ -63,7 +63,7 @@ impl MailSender for Smtp {
     fn send(&self, settings: &MailSettings, password: &str, mail: &OutgoingMail) -> AppResult<()> {
         // TLS の暗号の実装（ring）を、まだ決まっていなければ決める（レシートの読み取りと同じ）
         if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = crate::tls_provider::ring_provider().install_default();
         }
         let message = build_message(settings, mail)?;
         let builder = match settings.security.as_str() {

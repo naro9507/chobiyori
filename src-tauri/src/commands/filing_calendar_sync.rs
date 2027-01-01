@@ -81,7 +81,7 @@ fn failed() -> AppError {
 
 fn http_client() -> AppResult<reqwest::Client> {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::tls_provider::ring_provider().install_default();
     }
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))

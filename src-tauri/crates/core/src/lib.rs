@@ -35,8 +35,9 @@ macro_rules! __string_enum_sql {
         impl $crate::__rusqlite::types::ToSql for $name {
             fn to_sql(
                 &self,
-            ) -> $crate::__rusqlite::Result<$crate::__rusqlite::types::ToSqlOutput<'_>> {
-                Ok(self.as_str().into())
+                assign: $crate::__rusqlite::types::Assign,
+            ) -> $crate::__rusqlite::Result<()> {
+                self.as_str().to_sql(assign)
             }
         }
 

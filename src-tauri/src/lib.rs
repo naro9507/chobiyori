@@ -9,6 +9,7 @@ mod handoff;
 pub mod import;
 pub mod mail;
 pub mod receipt;
+mod tls_provider;
 
 #[cfg(test)]
 mod tests;
