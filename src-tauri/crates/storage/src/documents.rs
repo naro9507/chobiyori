@@ -1313,6 +1313,8 @@ mod tests {
         let again = copy_as(&db, d.id, DocumentKind::Invoice).unwrap();
         assert_eq!(again.status, DocumentStatus::Draft);
         assert_eq!(again.lines, canceled.lines);
+        // 写しの発行日は今日になる。番号は発行日の年ごとに振るので、元の請求書と同じ年に戻す
+        update(&db, again.id, &input(DocumentKind::Invoice)).unwrap();
         assert_eq!(
             issue(&db, again.id, &fake_pdf).unwrap().number.as_deref(),
             Some("INV-2026-0002")
