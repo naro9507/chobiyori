@@ -43,8 +43,8 @@ chobiyori-storage = { path = "crates/storage" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tauri-plugin-process = "2"
-# 通知が Linux で使う zbus 5.19.2・zbus_macros 5.19.2・zvariant 5.15.2・zvariant_utils 4.2.1（いずれも 2026-12-29 公開）は、
-# RUSTSEC-2026-0724・0740・0741 の修正を優先し、公開から 7 日を待たずに Cargo.lock で更新する。
+# 通知が Linux で使う zbus・zbus_macros 5.19.3（2026-12-31 公開）と zvariant 5.15.2・zvariant_utils 4.2.1（2026-12-29 公開）は、
+# RUSTSEC-2026-0724・0740・0741・0752 の修正を優先し、公開から 7 日を待たずに Cargo.lock で更新する。
 tauri-plugin-notification = "=2.8.1"
 rusqlite = { workspace = true }
 # 帳簿の出力と取込（フェーズ 3）。CSV の読み書き、Shift_JIS、Excel の読み取り、PDF の作成
