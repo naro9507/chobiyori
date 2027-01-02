@@ -7,7 +7,7 @@ use rustls::{
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         AlwaysResolvesClientRawPublicKeys, Resumption,
     },
-    crypto::{ring::default_provider, verify_tls13_signature_with_raw_key},
+    crypto::verify_tls13_signature_with_raw_key,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
     server::{
         danger::{ClientCertVerified, ClientCertVerifier},
@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use super::{unavailable, Pin};
 use crate::receipt::secret::KeyringItem;
+use crate::tls_provider::ring_provider;
 use chobiyori_core::error::AppResult;
 
 const IDENTITY: KeyringItem<'static> = KeyringItem("lan-handoff-identity-v1");
@@ -47,7 +48,7 @@ pub(super) fn generate() -> AppResult<Vec<u8>> {
 }
 
 pub(super) fn key(pkcs8: Vec<u8>) -> AppResult<Arc<CertifiedKey>> {
-    let signer = default_provider()
+    let signer = ring_provider()
         .key_provider
         .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8)))
         .map_err(|_| unavailable())?;
@@ -94,7 +95,7 @@ impl VerifyPeer {
             message,
             &key.as_ref().into(),
             dss,
-            &default_provider().signature_verification_algorithms,
+            &ring_provider().signature_verification_algorithms,
         )
     }
 }
@@ -177,7 +178,7 @@ pub fn server(
     peer: Option<Pin>,
     alpn: &[u8],
 ) -> AppResult<Arc<ServerConfig>> {
-    let mut config = ServerConfig::builder_with_provider(default_provider().into())
+    let mut config = ServerConfig::builder_with_provider(ring_provider().into())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|_| unavailable())?
         .with_client_cert_verifier(Arc::new(VerifyPeer { expected: peer }))
@@ -193,7 +194,7 @@ pub fn client(
     peer: Option<Pin>,
     alpn: &[u8],
 ) -> AppResult<Arc<ClientConfig>> {
-    let mut config = ClientConfig::builder_with_provider(default_provider().into())
+    let mut config = ClientConfig::builder_with_provider(ring_provider().into())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|_| unavailable())?
         .dangerous()

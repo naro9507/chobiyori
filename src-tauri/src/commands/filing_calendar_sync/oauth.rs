@@ -183,7 +183,7 @@ pub(in crate::commands) struct Token {
 
 fn nonce() -> AppResult<String> {
     let mut bytes = [0u8; 32];
-    rustls::crypto::ring::default_provider()
+    crate::tls_provider::ring_provider()
         .secure_random
         .fill(&mut bytes)
         .map_err(|_| failed())?;

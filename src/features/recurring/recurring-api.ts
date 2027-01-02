@@ -25,12 +25,7 @@ export type PlanInput = Omit<Plan, "id" | "skippedMonths" | "inUse">
 
 /** Rust 側 `domain::recurring::PaymentStatus` と同じ文字列。 */
 export type PaymentStatus =
-	| "outOfPlan"
-	| "skipped"
-	| "unpaid"
-	| "partial"
-	| "paid"
-	| "unexpected"
+	"outOfPlan" | "skipped" | "unpaid" | "partial" | "paid" | "unexpected"
 
 export type MonthCell = {
 	month: string
